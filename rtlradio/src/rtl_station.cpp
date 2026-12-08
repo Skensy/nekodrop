@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "rtl_station.h"
+
+#include <cstdio>
+#include <cstring>
+
+namespace rtlsta {
+
+namespace {
+
+constexpr size_t kHeldMax = 2048; /* about a quarter second away at full speed */
+constexpr unsigned kReplayMgmt = 16;
+
+uint16_t seq_of(const uint8_t *f) { return static_cast<uint16_t>((f[22] | f[23] << 8) >> 4); }
+
+/* Legacy rates as devourer spells them, by TxRate::mbps_x2. */
+const char *legacy_spec(unsigned x2, bool band24) {
+  switch (x2) {
+  case 2: return band24 ? "1M" : "6M";
+  case 4: return band24 ? "2M" : "6M";
+  case 11: return band24 ? "5.5M" : "6M";
+  case 22: return band24 ? "11M" : "12M";
+  case 18: return "9M";
+  case 24: return "12M";
+  case 36: return "18M";
+  case 48: return "24M";
+  case 72: return "36M";
+  case 96: return "48M";
+  case 108: return "54M";
+  default: return "6M";
+  }
+}
+
+} // namespace
+
+bool RtlStation::sta_join(const StaParams &p) {
+  _params = p;
+  _active = true;
+  _associated = false;
+  _ptk.clear();
+  for (auto &k : _gtk) k.clear();
+  _tx_pn = 0;
+  _tx_seq = 0;
+  _qos_seq = 0;
+  std::memset(_rx_pn, 0, sizeof(_rx_pn));
+  std::memset(_rx_group_pn, 0, sizeof(_rx_group_pn));
+  _last_rx_seq[0] = _last_rx_seq[1] = -1;
+  _held.clear();
+  _ready.clear();
+  if (!_card.arm_station(p.addr, p.bssid)) {
+    /* The join still works without it, slowly: the AP repeats every frame
+     * it does not hear acknowledged. */
+    _log("station: the card did not take the station's address on port 1; "
+         "the access point's frames go unacknowledged");
+    _armed = false;
+  } else {
+    _armed = true;
+  }
+  return true;
+}
+
+bool RtlStation::sta_associated(uint16_t, uint8_t) {
+  _associated = true;
+  return true;
+}
+
+bool RtlStation::sta_set_key(bool group, unsigned key_index, const uint8_t key[16]) {
+  if (group) {
+    const unsigned id = key_index & 3;
+    _rx_group_pn[id] = 0;
+    return _gtk[id].set(key);
+  }
+  _tx_pn = 0;
+  std::memset(_rx_pn, 0, sizeof(_rx_pn));
+  return _ptk.set(key);
+}
+
+void RtlStation::sta_leave() {
+  if (_armed) _card.clear_station();
+  _armed = false;
+  _active = _associated = false;
+  _ptk.clear();
+  for (auto &k : _gtk) k.clear();
+  _held.clear();
+  _ready.clear();
+}
+
+/* Sequence numbers: one space for management and plain data, one for QoS
+ * data on TID 0 (WifiStation leaves them at 0: Intel's firmware numbers). */
+void RtlStation::number(std::vector<uint8_t> &f, bool qos) {
+  uint16_t &s = qos ? _qos_seq : _tx_seq;
+  s = static_cast<uint16_t>((s + 1) & 0xfff);
+  f[22] = static_cast<uint8_t>((f[22] & 0x0f) | (s << 4));
+  f[23] = static_cast<uint8_t>(s >> 4);
+}
+
+int RtlStation::sta_transmit(const uint8_t *frame, size_t len, const TxRate &rate, bool encrypt) {
+  if (!_active || len < 24) return -1;
+  std::vector<uint8_t> f(frame, frame + len);
+  const bool qos_data = f[0] == 0x88 && len >= 26;
+  number(f, qos_data);
+  const char *r = rate.kind == TxRate::Legacy ? legacy_spec(rate.mbps_x2, _params.channel <= 14) : data_rate();
+  if (encrypt) {
+    if (!_ptk.valid()) return -1;
+    std::vector<uint8_t> sealed;
+    f[1] &= static_cast<uint8_t>(~0x40);
+    if (!_ptk.seal(f.data(), f.size(), ++_tx_pn, 0, sealed)) return -1;
+    f.swap(sealed);
+  }
+  if (!_here) {
+    if (_held.size() >= kHeldMax) {
+      _held.pop_front();
+      _stats.tx_dropped++;
+    }
+    _held.push_back({std::move(f), r});
+    _stats.tx_held++;
+    return 0;
+  }
+  return send_now(f, r) ? 0 : -1;
+}
+
+bool RtlStation::send_now(const std::vector<uint8_t> &f, const char *rate) {
+  if (!_card.send(f.data(), f.size(), Rate{rate})) {
+    _stats.tx_failed++;
+    return false;
+  }
+  _stats.tx++;
+  return true;
+}
+
+void RtlStation::flush() {
+  while (_here && !_held.empty()) {
+    const Held &h = _held.front();
+    if (!send_now(h.frame, h.rate)) break;
+    _held.pop_front();
+  }
+}
+
+void RtlStation::on_channel(bool here) {
+  _here = here && _active;
+  flush();
+}
+
+bool RtlStation::send_null(bool sleep) {
+  if (!_active || !_associated) return false;
+  std::vector<uint8_t> f(24, 0);
+  f[0] = 0x48; /* null data */
+  f[1] = static_cast<uint8_t>(0x01 | (sleep ? 0x10 : 0)); /* to DS, power management */
+  std::memcpy(&f[4], _params.bssid, 6);
+  std::memcpy(&f[10], _params.addr, 6);
+  std::memcpy(&f[16], _params.bssid, 6);
+  number(f, false);
+  sleep ? _stats.sleep_sent++ : _stats.wake_sent++;
+  return send_now(f, _params.channel <= 14 ? "1M" : "6M");
+}
+
+void RtlStation::receive(const uint8_t *f, size_t len, int8_t dbm, uint8_t channel) {
+  if (len < 24 || !_active) return;
+  /* The card hears the whole BSS: the AP's unicast to its other clients is
+   * not ours. */
+  if (!(f[4] & 1) && std::memcmp(f + 4, _params.addr, 6) != 0) {
+    _stats.rx_others++;
+    return;
+  }
+  const uint8_t type = (f[0] >> 2) & 3;
+  if (type == 1) return; /* control: the MAC answers what needs an answer */
+  _stats.rx++;
+  const bool data = type == 2;
+  const bool group = (f[4] & 1) != 0;
+  const size_t h = ccmp::header_len(f, len);
+  if (!h) return;
+  const bool qos = data && (f[0] & 0x80);
+  const unsigned tid = qos ? f[h - 2] & 0x0f : 0;
+  if (f[1] & 0x08) _stats.rx_retry++;
+  /* Repeats: a lost acknowledgement brings the frame again with the retry bit. */
+  if (!group) {
+    const int32_t seq = seq_of(f);
+    int32_t &last = _last_rx_seq[data ? 1 : 0];
+    if ((f[1] & 0x08) && seq == last) {
+      _stats.rx_repeat++;
+      return;
+    }
+    last = seq;
+  }
+  Rx r;
+  r.dbm = dbm;
+  r.channel = channel;
+  if (!(f[1] & 0x40)) {
+    r.frame.assign(f, f + len);
+    _ready.push_back(std::move(r));
+    return;
+  }
+  if (len < h + ccmp::kHeaderLen + ccmp::kMicLen) return;
+  const unsigned key_id = f[h + 3] >> 6;
+  const ccmp::Key &key = group ? _gtk[key_id] : _ptk;
+  if (!key.valid()) {
+    /* WifiStation counts and drops it as undecrypted. */
+    _stats.rx_no_key++;
+    r.frame.assign(f, f + len);
+    _ready.push_back(std::move(r));
+    return;
+  }
+  if (!key.open(f, len, r.frame)) {
+    if (++_stats.rx_bad_mic <= 5) {
+      char b[160];
+      std::snprintf(b, sizeof(b), "station: bad MIC: %zu bytes, fc %02x %02x, seq %u%s, key %u, PN %llu", len, f[0],
+                    f[1], seq_of(f), (f[1] & 0x08) ? " (retry)" : "", key_id,
+                    static_cast<unsigned long long>(ccmp::packet_number(f + h)));
+      _log(b);
+    }
+    return;
+  }
+  const uint64_t pn = ccmp::packet_number(f + h);
+  uint64_t &last = group ? _rx_group_pn[key_id] : _rx_pn[data ? (tid & 0x0f) : kReplayMgmt];
+  if (pn <= last) {
+    _stats.rx_replay++;
+    return;
+  }
+  last = pn;
+  _stats.rx_opened++;
+  r.opened = true;
+  _ready.push_back(std::move(r));
+}
+
+bool RtlStation::take(RxFrame &out) {
+  if (_ready.empty()) return false;
+  Rx &r = _ready.front();
+  _out.swap(r.frame);
+  out = RxFrame{_out.data(), _out.size(), r.dbm, r.channel, 0, 0, false};
+  if (r.opened) {
+    out.status = kStaRxDecDone | kStaRxMicOk;
+    out.mic_stripped = true;
+  }
+  _ready.pop_front();
+  return true;
+}
+
+} // namespace rtlsta

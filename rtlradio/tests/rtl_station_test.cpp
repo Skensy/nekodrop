@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Offline checks of the RTL8822CE station's radio side (rtl_station.*,
+ * rtl_card.h) over a fake card: what is sent, held and opened. No card
+ * needed; built and run by scripts/build-radio-rtl.ps1. */
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "ccmp.h"
+#include "rtl_card.h"
+#include "rtl_station.h"
+
+namespace {
+
+int g_failed = 0;
+void check(bool ok, const char *what) {
+  if (!ok) {
+    std::printf("FAIL: %s\n", what);
+    g_failed++;
+  }
+}
+
+struct FakeCard final : rtlsta::Card {
+  struct Sent {
+    std::vector<uint8_t> frame;
+    std::string rate;
+  };
+  std::vector<Sent> sent;
+  bool armed = false, cleared = false;
+  uint8_t channel = 149, width = 80;
+  bool send(const uint8_t *f, size_t len, rtlsta::Rate rate) override {
+    sent.push_back({std::vector<uint8_t>(f, f + len), rate.spec});
+    return true;
+  }
+  bool tune(uint8_t ch, uint8_t w) override {
+    channel = ch;
+    width = w;
+    return true;
+  }
+  bool arm_station(const uint8_t *, const uint8_t *) override { return armed = true; }
+  void clear_station() override { cleared = true; }
+};
+
+const uint8_t kAp[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+const uint8_t kUs[6] = {0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee};
+const uint8_t kOther[6] = {0x02, 0x99, 0x99, 0x99, 0x99, 0x99};
+const uint8_t kTk[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+
+/* A data frame from the AP (from DS), LLC/SNAP + a payload. */
+std::vector<uint8_t> from_ap(const uint8_t *to, uint16_t seq, const char *payload) {
+  std::vector<uint8_t> f(24, 0);
+  f[0] = 0x08;
+  f[1] = 0x02; /* from DS */
+  std::memcpy(&f[4], to, 6);
+  std::memcpy(&f[10], kAp, 6);
+  std::memcpy(&f[16], kAp, 6);
+  f[22] = static_cast<uint8_t>(seq << 4);
+  f[23] = static_cast<uint8_t>(seq >> 4);
+  const uint8_t llc[8] = {0xaa, 0xaa, 0x03, 0, 0, 0, 0x08, 0x00};
+  f.insert(f.end(), llc, llc + 8);
+  f.insert(f.end(), payload, payload + std::strlen(payload));
+  return f;
+}
+
+void test_channels() {
+  using rtlsta::fit_width;
+  using rtlsta::primary_index;
+  check(primary_index(36, 80) == 0 && primary_index(44, 80) == 2 && primary_index(48, 80) == 3, "80 MHz 36-48");
+  check(primary_index(149, 80) == 0 && primary_index(161, 80) == 3, "80 MHz 149-161");
+  check(primary_index(52, 80) == 0 && primary_index(100, 80) == 0 && primary_index(132, 80) == 0 &&
+            primary_index(144, 80) == 3,
+        "80 MHz blocks above 48");
+  check(primary_index(44, 40) == 0 && primary_index(48, 40) == 1 && primary_index(153, 40) == 1, "40 MHz pairs");
+  check(primary_index(44, 20) == 0 && primary_index(6, 80) == 0, "20 MHz and 2.4 GHz");
+  check(fit_width(6, 80) == 20 && fit_width(165, 80) == 20 && fit_width(44, 80) == 80 && fit_width(44, 40) == 40,
+        "fit_width");
+}
+
+void test_station() {
+  FakeCard card;
+  std::vector<std::string> log;
+  rtlsta::RtlStation st(card, [&log](const std::string &l) { log.push_back(l); });
+  StaParams p{};
+  std::memcpy(p.bssid, kAp, 6);
+  std::memcpy(p.addr, kUs, 6);
+  p.channel = 36;
+  check(st.sta_join(p) && card.armed, "join arms port 1");
+  check(st.joined() && !st.associated() && st.width() == 20, "joined, not associated, 20 MHz");
+
+  /* Away from the AP: held, then sent on return. */
+  uint8_t auth[30] = {0xb0, 0};
+  std::memcpy(auth + 4, kAp, 6);
+  std::memcpy(auth + 10, kUs, 6);
+  std::memcpy(auth + 16, kAp, 6);
+  TxRate six; /* 6 Mb/s */
+  check(st.sta_transmit(auth, sizeof(auth), six, false) == 0 && card.sent.empty(), "held while away");
+  st.on_channel(true);
+  check(card.sent.size() == 1 && card.sent[0].rate == "6M", "sent on return at 6 Mb/s");
+  check(card.sent.size() == 1 && (card.sent[0].frame[22] >> 4 | card.sent[0].frame[23] << 4) == 1,
+        "numbered from 1");
+
+  /* Keys, then a protected data frame out. */
+  check(st.sta_set_key(false, 0, kTk), "pairwise key");
+  check(st.sta_associated(1, 1) && st.associated(), "associated");
+  std::vector<uint8_t> data(24, 0);
+  data[0] = 0x08;
+  data[1] = 0x41; /* to DS, protected */
+  std::memcpy(&data[4], kAp, 6);
+  std::memcpy(&data[10], kUs, 6);
+  std::memcpy(&data[16], kAp, 6);
+  const char body[] = "\xaa\xaa\x03\x00\x00\x00\x08\x00hello";
+  data.insert(data.end(), body, body + sizeof(body) - 1);
+  TxRate autorate;
+  autorate.kind = TxRate::Auto;
+  card.sent.clear();
+  check(st.sta_transmit(data.data(), data.size(), autorate, true) == 0, "protected data sent");
+  check(card.sent.size() == 1 && card.sent[0].frame.size() == data.size() + ccmp::kHeaderLen + ccmp::kMicLen &&
+            (card.sent[0].frame[1] & 0x40) && card.sent[0].rate == "24M",
+        "sealed, protected bit, 24 Mb/s before HT");
+
+  /* A protected frame from the AP: opened once, a replay dropped. */
+  ccmp::Key ap_key;
+  check(ap_key.set(kTk), "AP key");
+  std::vector<uint8_t> plain = from_ap(kUs, 7, "world"), sealed;
+  check(ap_key.seal(plain.data(), plain.size(), 5, 0, sealed), "AP seals");
+  st.receive(sealed.data(), sealed.size(), -40, 36);
+  RxFrame rx{};
+  check(st.take(rx), "opened frame taken");
+  check(rx.status == (kStaRxDecDone | kStaRxMicOk) && rx.mic_stripped, "status bits");
+  check(rx.len == plain.size() + ccmp::kHeaderLen &&
+            std::memcmp(rx.data + 24 + ccmp::kHeaderLen, plain.data() + 24, plain.size() - 24) == 0,
+        "plaintext after the CCMP header");
+  st.receive(sealed.data(), sealed.size(), -40, 36);
+  check(!st.take(rx) && st.stats().rx_replay == 1, "replay dropped");
+
+  /* A forged MIC and the AP's frames to other clients. */
+  std::vector<uint8_t> bad = sealed;
+  bad.back() ^= 1;
+  bad[22] = 0x90; /* another sequence number */
+  st.receive(bad.data(), bad.size(), -40, 36);
+  check(!st.take(rx) && st.stats().rx_bad_mic == 1, "bad MIC dropped");
+  const auto other = from_ap(kOther, 9, "not ours");
+  st.receive(other.data(), other.size(), -40, 36);
+  check(!st.take(rx) && st.stats().rx_others == 1, "other client's frame dropped");
+
+  /* A plain broadcast from the AP goes through untouched. */
+  const uint8_t bcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+  const auto b = from_ap(bcast, 10, "arp");
+  st.receive(b.data(), b.size(), -40, 36);
+  check(st.take(rx) && rx.len == b.size() && rx.status == 0, "plain broadcast");
+
+  /* Power save around a move. */
+  card.sent.clear();
+  check(st.send_null(true), "sleep null sent");
+  check(card.sent.size() == 1 && card.sent[0].frame[0] == 0x48 && card.sent[0].frame[1] == 0x11 &&
+            card.sent[0].rate == "6M",
+        "null data, to DS, power management");
+
+  st.sta_leave();
+  check(card.cleared && !st.joined(), "leave clears port 1");
+}
+
+} // namespace
+
+int main() {
+  test_channels();
+  test_station();
+  if (g_failed) {
+    std::printf("rtl_station_test: %d failed\n", g_failed);
+    return 1;
+  }
+  std::printf("rtl_station_test: all passed\n");
+  return 0;
+}

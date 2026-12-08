@@ -2,8 +2,10 @@
 namespace NekoDrop.Service;
 
 /// <summary>
-/// Realtek: monitor and inject only (no station, so CardCatalog runs these
-/// cards on demand). Grammar: channel, width, and --country for chips that take it.
+/// Realtek: monitor and inject, so CardCatalog runs these cards on demand. The
+/// RTL8822CE's radio can also run a Wi-Fi station beside AWDL (--sta-config,
+/// docs/RTL8822CE.md), passed only to a profile that claims Concurrent mode.
+/// Grammar: channel, width, --country for chips that take it, --sta-config.
 /// </summary>
 public sealed class RealtekBackend : IVendorBackend
 {
@@ -15,6 +17,8 @@ public sealed class RealtekBackend : IVendorBackend
     {
         var args = new List<string> { s.Channel.ToString(), "--width", s.Width.ToString() };
         args.AddRange(chip.ChipArgs(s));
+        if (s.StaConf is not null && s.Profile.Capabilities.SupportsConcurrentWifi)
+            args.AddRange(["--sta-config", s.StaConf]);
         return args;
     }
 }

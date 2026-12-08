@@ -28,7 +28,8 @@ the RTL8822CE added by `scripts/patches/devourer-rtl8822ce.patch`, which
 ## Limits
 
 - Wi-Fi 5 (HT/VHT, 20/40/80 MHz); no HE.
-- On demand only (no station, so no Concurrent mode).
+- On demand only for now: the Concurrent-mode station (below) is built into
+  the radio but off in the catalog until it passes on the card.
 - TX is synchronous (one frame in flight per ring); expect lower throughput
   than the RTL8852 cards until it is measured and tuned.
 - The module's Bluetooth shares the antenna; the 8822C coex firmware may
@@ -51,3 +52,123 @@ the RTL8822CE added by `scripts/patches/devourer-rtl8822ce.patch`, which
 If the card does not come back: run `installer\restore.ps1` as
 administrator, or reboot. Either way, attach the report from
 `installer\report.ps1` to an issue.
+
+## Concurrent mode (Wi-Fi beside AirDrop)
+
+Goal: Windows keeps its internet through nekodrop while AirDrop runs, as on
+the Intel and MediaTek cards (and as macOS does). Status: **implemented in
+the radio, off in the catalog** until the hardware test below passes; the
+card stays On-Demand meanwhile.
+
+### What the contract asks
+
+The service runs a Concurrent card's radio with `--sta-config <sta.conf>`
+(network, password or PSK, TAP adapter, air MAC), writes `scan [SSID hex]`
+and `rejoin` on its stdin, and reads `event: wifi <state>`,
+`event: wifi-unsupported`, `event: bss ...`, `event: scan-done` from its
+output. Inside the radio, iwxradio's `WifiStation` (`iwxradio/src/wifi_sta.*`)
+does the join, WPA2/WPA3-SAE/OWE and the bridge to the TAP adapter over a
+`StaDevice` (`iwxradio/src/sta_device.h`). Intel implements `StaDevice` with
+the firmware's station; MediaTek's MT7902 (`mtradio/src/mt_station.*`) does
+it on the host beside its sniffer, and is the model here: the RTL8822CE runs
+devourer's monitor + inject, like the MT7902 runs its sniffer.
+
+### What was missing, and how it is filled
+
+| Need | RTL8822CE before | Now |
+|---|---|---|
+| Authentication, association, 4-way handshake, SAE, OWE | none: winawdl's radio relays AWDL frames only | `WifiStation` from iwxradio, linked into `nekodrop-radio-rtl.exe` (as mtradio links it) |
+| CCMP | the chip has a security CAM (rtw88 `sec.c`), but devourer never programs it and monitor RX hands frames over raw | on the host: mtradio's `ccmp.*` (Windows CNG AES-CCM), sealed before `send_packet`, opened after RX; replay counters per TID and per group key |
+| The MAC acknowledging the AP | port 0 holds AWDL's identity (`SetStationIdentity(own, AWDL BSSID)`) | port 1, rtw88's `rtw_vif_port[1]`: MACID1 `0x0700`, BSSID1 `0x0708`, net_type `0x0102[3:2]` = Infra; read back, and cleared before the card stops |
+| Two threads sending | the 88xx rings' `tx_submit_sync` has one bounce buffer per ring and no lock (one sender: the pipe thread) | a lock per ring (`scripts/patches/devourer-rtl8822ce-station.patch`) |
+| One channel at a time (rtw88: `num_different_channels = 1`) | the radio never retunes ("staying on channel N") | time-sharing as on the MT7902: the AW clock from the sync TLV of awdld's frames, Apple's coexistence tables (`iwxradio/src/coex_plan.h`), TLV 4/18 rewritten to name the router's channel in the entries spent there, a power-save null frame to the AP before each move, awdld's frames held while the card is away. Moves use devourer's `FastRetune` when the band and the primary 20 MHz position stay, `SetMonitorChannel` otherwise |
+| Beacon / TSF tracking toward the AP | none | not needed for this design: the AP buffers on the PM bit of our null frames and we wake it on return; `WifiStation` already tolerates missed beacons (20 s without a frame) |
+| Data path | none | `WifiStation`'s TAP bridge, a TAP reader thread, and the station's own worker thread (frames from the receive callback are copied to it, so the RX loop never waits on TAP) |
+| Scans for the Wi-Fi list | none | `scan` visits the 5 GHz channels one by one between AWDL entries and reports `event: bss` lines as the MT7902 does |
+| Rate control toward the AP | n/a | fixed OFDM/HT rates with acknowledgement requested; per-frame TX status is not exposed on the 88xx path, so no ladder yet |
+
+The station joins **5 GHz networks only**, like the MT7902: AWDL runs on
+44 or 149 (5 GHz), and a 2.4 GHz router would make every move a band change
+(the full channel set and AGC tables). The catalog marks the card
+`StationOn24GHz: false`, so the service looks for a dual-band network's
+5 GHz access point and leaves 2.4 GHz-only networks out of its list; if a
+2.4 GHz channel reaches the radio anyway, it logs
+`station: "<name>" is on 2.4 GHz ...` and `event: wifi failed`.
+
+### What only the card can tell
+
+These are the reasons the catalog stays On-Demand until a test run:
+
+1. **Port-1 acknowledgements.** rtw88 runs a station on port 1 beside
+   another interface, but devourer's monitor configuration (RCR, the ACK
+   responder on port 0) was only measured on port 0. If port 1 does not
+   acknowledge, the AP repeats every frame (the station lines show a high
+   `retried by the AP` count) and the join may still succeed slowly.
+2. **Channel move time.** Every register access is one IOCTL to the
+   register proxy. `--test-switch N` times N moves between AWDL's channel
+   and another; the MT7902 needs about 11 ms, and an AWDL entry is 64 ms.
+3. **Bluetooth coexistence** on the combo module while the card moves.
+
+### Where it lives
+
+- `rtlradio/src/rtl_card.h`: the card calls the station makes (send, tune,
+  arm/clear port 1), so the station builds and tests without devourer.
+- `rtlradio/src/rtl_station.*`: `RtlStation`, the `StaDevice`.
+- `rtlradio/src/rtl_concurrent.*`: the worker, the time-sharing schedule,
+  scans, stdin, and `--test-switch`.
+- `rtlradio/tests/rtl_station_test.cpp`: offline checks over a fake card
+  (held and flushed frames, sealing, opening, replays, the AP's frames to
+  other clients, power-save nulls, channel geometry).
+- `scripts/patches/devourer-rtl8822ce-station.patch`: port 1 and the TX
+  ring locks in devourer. `scripts/patch-radio-rtl-station.py` applies it
+  and adds the station to winawdl's radio (`--sta-config`, `--test-switch N`,
+  `--run-for S`); `scripts/build-radio-rtl.ps1` runs both and the test.
+- The service passes `--sta-config` to a Realtek radio only when the card's
+  catalog entry has `SupportsConcurrentWifi`, so today's launches are
+  unchanged (`--dump-radio-launches` is byte-identical).
+
+Turning it on, once the test below passes, is one line in
+`app/service/CardCatalog.cs` (the `10EC:C822` capabilities' first field)
+and its self-test check.
+
+### Hardware test plan
+
+See [Concurrent test](#concurrent-test-owner-of-the-card) below.
+
+## Concurrent test (owner of the card)
+
+Nothing here changes the installed nekodrop: the script stops its service,
+runs the radio built from this checkout, gives the card back to Realtek's
+driver and starts the service again, also on failure. Keep a cable or phone
+tethering at hand, and make a restore point first.
+
+1. Build: `scripts\build-radio-rtl.ps1` (it ends with
+   `rtl_station_test: all passed`).
+2. Save the password of a **5 GHz** network in Windows (connect to it once).
+3. As administrator: `scripts\test-rtl-station.ps1` (or
+   `-SwitchOnly` for step 4 only, `-Networks "<name>"` for one network,
+   `-AwdlChannel 149` for AWDL on 149). The log is in
+   `build\rtlradio\logs\station-<time>.log`.
+4. **Channel moves.** Two `test-switch:` lines: a fast retune and a full
+   channel set, 40 moves each, `0 failed`. A median over about 20 ms
+   (`20000 us`) leaves too little of a 64 ms AWDL entry; report it.
+5. **The station.** For each network: `connected: True`, a `TAP address`
+   with a gateway, 20 ping replies and a `download:` line. The radio's
+   `station:` lines every 30 s carry the counters: `retried by the AP` near
+   `rx` means port 1 does not acknowledge (point 1 above), `bad MIC` above
+   0 is a CCMP fault, and `awdld's frames ... dropped` should stay near 0.
+6. **The card comes back.** The log ends `given back to <Realtek INF>`;
+   Windows Wi-Fi reconnects on its own.
+
+If steps 4 and 5 pass, enable Concurrent in a test build (see "Where it
+lives"), install it, choose **Concurrent** in nekodrop, and check:
+
+7. Windows keeps internet through the `nekodrop` adapter while AirDrop is
+   open (a speed test, a video call); the Wi-Fi list in nekodrop shows
+   5 GHz networks.
+8. AirDrop to and from an iPhone while a download runs: both finish.
+9. Switch back to **On-Demand**: AirDrop and the hand-back work as in the
+   first test plan.
+
+Attach the `station-*.log` files and `installer\report.ps1`'s report to the
+issue, pass or fail.
