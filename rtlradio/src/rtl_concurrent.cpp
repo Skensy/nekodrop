@@ -290,7 +290,10 @@ struct Concurrent::Impl {
     }
     cfg.block_ack = false; /* the AP's sessions are declined: no reorder buffer on the host */
     cfg.he = false;
-    cfg.max_width = std::min<unsigned>(cfg.max_width ? cfg.max_width : 80, fit_width(cfg.channel, awdl_w));
+    /* 20 MHz frames only: devourer tunes a wide block above the primary, not
+     * 802.11's block around it (rtl_card.h), so the AP's 40/80 MHz frames
+     * would not decode. WifiStation then advertises neither HT 40 nor VHT. */
+    cfg.max_width = 20;
     const auto log = [this](const std::string &l) { say(l); };
     dev = std::make_unique<RtlStation>(card, log);
     sta = std::make_unique<WifiStation>(*dev, log);
@@ -429,7 +432,9 @@ struct Concurrent::Impl {
     return ok;
   }
 
-  uint8_t station_width() const { return fit_width(dev->channel(), std::max<uint8_t>(dev->width(), 20)); }
+  /* The card's width at the AP: AWDL's, so the move is a fast retune; the
+   * station itself receives the AP's 20 MHz frames on the primary. */
+  uint8_t station_width() const { return fit_width(dev->channel(), awdl_w); }
 
   void move_to(uint8_t want, uint8_t w) {
     const uint8_t at = at_ch;
@@ -598,7 +603,7 @@ struct Concurrent::Impl {
     }
     scan.rested = false;
     const uint8_t ch = scan.channels[scan.next++];
-    tune(ch, 20);
+    tune(ch, fit_width(ch, awdl_w)); /* AWDL's width: a fast retune (rtl_card.h) */
     if (!is_radar(ch)) probe();
     /* A beacon every 102 ms: a radar channel (listening only) gets two. */
     scan.until = Clock::now() + std::chrono::milliseconds(is_radar(ch) ? 250 : 150);
@@ -777,37 +782,36 @@ void Concurrent::after_awdl_tx() {
 }
 
 int Concurrent::test_switch(Card &card, uint8_t a, uint8_t w, unsigned moves, const Say &say) {
-  /* Two other channels of the same band: one where the 20 MHz primary sits
-   * where it does on `a` (devourer's fast retune), one where it does not
-   * (the full channel set). */
-  uint8_t same = 0, other = 0;
-  for (uint8_t c : scan_channels()) {
-    if (c == a || c == 165 || is_radar(c)) continue;
-    if (fit_width(c, w) != w) continue;
-    if (primary_index(c, w) == primary_index(a, w)) {
-      if (!same) same = c;
-    } else if (!other) {
-      other = c;
+  /* Two moves: to another non-radar 5 GHz channel at the same width
+   * (devourer's fast retune, what the station uses), and to 165 at 20 MHz
+   * (the full channel set: a width change). */
+  struct Target {
+    uint8_t ch, w;
+  };
+  Target same{0, w};
+  for (uint8_t c : scan_channels())
+    if (c != a && !is_radar(c) && fit_width(c, w) == w) {
+      same.ch = c;
+      break;
     }
-  }
   int rc = 0;
-  for (uint8_t b : {same, other}) {
-    if (!b) continue;
+  for (const Target b : {same, Target{165, 20}}) {
+    if (!b.ch || (b.ch == a && b.w == w)) continue;
     std::vector<uint64_t> took;
     unsigned failed = 0;
     for (unsigned i = 0; i < moves; i++) {
-      const uint8_t to = i % 2 ? a : b;
+      const Target to = i % 2 ? Target{a, w} : b;
       const auto t0 = Clock::now();
-      if (!card.tune(to, w)) failed++;
+      if (!card.tune(to.ch, to.w)) failed++;
       took.push_back(static_cast<uint64_t>(
           std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t0).count()));
       Sleep(60);
     }
     std::sort(took.begin(), took.end());
     const size_t n = took.size();
-    say(format("test-switch: %u<->%u at %u MHz (%s): %zu moves, median %llu us, 90%% %llu us, longest %llu us; "
-               "%u failed",
-               a, b, w, primary_index(b, w) == primary_index(a, w) ? "fast retune" : "full channel set", n,
+    say(format("test-switch: %u at %u MHz <-> %u at %u MHz (%s): %zu moves, median %llu us, 90%% %llu us, "
+               "longest %llu us; %u failed",
+               a, w, b.ch, b.w, fast_move(a, w, b.ch, b.w) ? "fast retune" : "full channel set", n,
                static_cast<unsigned long long>(n ? took[n / 2] : 0),
                static_cast<unsigned long long>(n ? took[n * 9 / 10] : 0),
                static_cast<unsigned long long>(n ? took[n - 1] : 0), failed));

@@ -124,8 +124,8 @@ RADIO = [
     ('struct Options {' + NL,
      '''/* ''' + MARK + ''': the card calls the station makes. Its
  * frames ask for an acknowledgement (the MAC retries them); a move keeps
- * devourer's fast retune where the band, the width and the primary 20 MHz
- * position stay, and takes the full channel set otherwise. One thread at a
+ * devourer's fast retune where the band and the width stay (rtl_card.h),
+ * and takes the full channel set otherwise. One thread at a
  * time: the station's worker, or main for --test-switch. */
 namespace nekodrop {
 class RadioCard final : public rtlsta::Card {
@@ -146,8 +146,7 @@ public:
   bool tune(uint8_t channel, uint8_t width) override {
     if (channel == _channel && width == _width) return true;
     try {
-      const bool fast = width == _width && (channel <= kLast2GChannel) == (_channel <= kLast2GChannel) &&
-                        rtlsta::primary_index(channel, width) == rtlsta::primary_index(_channel, width);
+      const bool fast = rtlsta::fast_move(_channel, _width, channel, width);
       if (fast)
         _radio.FastRetune(channel, true);
       else

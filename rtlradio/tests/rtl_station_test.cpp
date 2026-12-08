@@ -64,17 +64,15 @@ std::vector<uint8_t> from_ap(const uint8_t *to, uint16_t seq, const char *payloa
 }
 
 void test_channels() {
+  using rtlsta::fast_move;
   using rtlsta::fit_width;
-  using rtlsta::primary_index;
-  check(primary_index(36, 80) == 0 && primary_index(44, 80) == 2 && primary_index(48, 80) == 3, "80 MHz 36-48");
-  check(primary_index(149, 80) == 0 && primary_index(161, 80) == 3, "80 MHz 149-161");
-  check(primary_index(52, 80) == 0 && primary_index(100, 80) == 0 && primary_index(132, 80) == 0 &&
-            primary_index(144, 80) == 3,
-        "80 MHz blocks above 48");
-  check(primary_index(44, 40) == 0 && primary_index(48, 40) == 1 && primary_index(153, 40) == 1, "40 MHz pairs");
-  check(primary_index(44, 20) == 0 && primary_index(6, 80) == 0, "20 MHz and 2.4 GHz");
-  check(fit_width(6, 80) == 20 && fit_width(165, 80) == 20 && fit_width(44, 80) == 80 && fit_width(44, 40) == 40,
-        "fit_width");
+  /* devourer's blocks sit above the channel: centre + 6 at 80, + 2 at 40. */
+  check(fit_width(44, 80) == 80 && fit_width(144, 80) == 80 && fit_width(157, 80) == 80, "80 MHz fits");
+  check(fit_width(161, 80) == 40 && fit_width(163, 40) == 40 && fit_width(165, 80) == 20, "top of the band");
+  check(fit_width(6, 80) == 20 && fit_width(44, 40) == 40 && fit_width(44, 20) == 20, "2.4 GHz and narrower asks");
+  /* Seen on the card: 44<->157 at 80 MHz takes the fast retune. */
+  check(fast_move(44, 80, 157, 80) && fast_move(44, 80, 36, 80) && fast_move(149, 40, 161, 40), "same width: fast");
+  check(!fast_move(44, 80, 165, 20) && !fast_move(44, 20, 6, 20), "width or band change: full set");
 }
 
 void test_station() {

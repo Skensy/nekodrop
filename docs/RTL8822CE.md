@@ -81,11 +81,12 @@ devourer's monitor + inject, like the MT7902 runs its sniffer.
 | CCMP | the chip has a security CAM (rtw88 `sec.c`), but devourer never programs it and monitor RX hands frames over raw | on the host: mtradio's `ccmp.*` (Windows CNG AES-CCM), sealed before `send_packet`, opened after RX; replay counters per TID and per group key |
 | The MAC acknowledging the AP | port 0 holds AWDL's identity (`SetStationIdentity(own, AWDL BSSID)`) | port 1, rtw88's `rtw_vif_port[1]`: MACID1 `0x0700`, BSSID1 `0x0708`, net_type `0x0102[3:2]` = Infra; read back, and cleared before the card stops |
 | Two threads sending | the 88xx rings' `tx_submit_sync` has one bounce buffer per ring and no lock (one sender: the pipe thread) | a lock per ring (`scripts/patches/devourer-rtl8822ce-station.patch`) |
-| One channel at a time (rtw88: `num_different_channels = 1`) | the radio never retunes ("staying on channel N") | time-sharing as on the MT7902: the AW clock from the sync TLV of awdld's frames, Apple's coexistence tables (`iwxradio/src/coex_plan.h`), TLV 4/18 rewritten to name the router's channel in the entries spent there, a power-save null frame to the AP before each move, awdld's frames held while the card is away. Moves use devourer's `FastRetune` when the band and the primary 20 MHz position stay, `SetMonitorChannel` otherwise |
+| One channel at a time (rtw88: `num_different_channels = 1`) | the radio never retunes ("staying on channel N") | time-sharing as on the MT7902: the AW clock from the sync TLV of awdld's frames, Apple's coexistence tables (`iwxradio/src/coex_plan.h`), TLV 4/18 rewritten to name the router's channel in the entries spent there, a power-save null frame to the AP before each move, awdld's frames held while the card is away. Moves keep AWDL's width and use devourer's `FastRetune` (about 2 ms on the card); `SetMonitorChannel` (about 15 ms) only for a width or band change |
 | Beacon / TSF tracking toward the AP | none | not needed for this design: the AP buffers on the PM bit of our null frames and we wake it on return; `WifiStation` already tolerates missed beacons (20 s without a frame) |
 | Data path | none | `WifiStation`'s TAP bridge, a TAP reader thread, and the station's own worker thread (frames from the receive callback are copied to it, so the RX loop never waits on TAP) |
 | Scans for the Wi-Fi list | none | `scan` visits the 5 GHz channels one by one between AWDL entries and reports `event: bss` lines as the MT7902 does |
 | Rate control toward the AP | n/a | fixed OFDM/HT rates with acknowledgement requested; per-frame TX status is not exposed on the 88xx path, so no ladder yet |
+| Channel width toward the AP | n/a | 20 MHz: the station advertises neither HT 40 nor VHT (`max_width` 20, honoured by `WifiStation`), so the AP sends us 20 MHz frames on its primary; see below |
 
 The station joins **5 GHz networks only**, like the MT7902: AWDL runs on
 44 or 149 (5 GHz), and a 2.4 GHz router would make every move a band change
@@ -107,7 +108,22 @@ These are the reasons the catalog stays On-Demand until a test run:
 2. **Channel move time.** Every register access is one IOCTL to the
    register proxy. `--test-switch N` times N moves between AWDL's channel
    and another; the MT7902 needs about 11 ms, and an AWDL entry is 64 ms.
+   **Measured** (2026-12-08, `SUBSYS_1E251058`, 40 moves each, none
+   failed): fast retune 44<->157 at 80 MHz median 2.2 ms, 90% 9.0 ms,
+   longest 37.6 ms; full channel set 44<->36 at 80 MHz median 15.1 ms,
+   90% 18.6 ms, longest 62.4 ms.
 3. **Bluetooth coexistence** on the combo module while the card moves.
+
+**devourer's wide channels.** The same run showed that devourer's Jaguar3
+tunes 40 and 80 MHz with the given channel as the *lowest* 20 MHz of the
+block (centre + 2 / + 6), not 802.11's block around it: AWDL on 44 at 80 MHz
+is centre 50. The 20 MHz primary is right, which is what AWDL and the
+station use, but an AP's own 40/80 MHz frames would not decode unless its
+primary is the lowest channel of its block. So the station asks for 20 MHz
+frames only (HT MCS 0-15 at 20 MHz, up to 144 Mb/s), and since devourer's
+primary code never changes at a given width, every 5 GHz move at AWDL's
+width is a fast retune. AWDL's own 80 MHz block on 44 or 149 is a
+pre-existing matter of the on-demand bring-up and unchanged here.
 
 ### Where it lives
 
@@ -149,9 +165,11 @@ tethering at hand, and make a restore point first.
    `-SwitchOnly` for step 4 only, `-Networks "<name>"` for one network,
    `-AwdlChannel 149` for AWDL on 149). The log is in
    `build\rtlradio\logs\station-<time>.log`.
-4. **Channel moves.** Two `test-switch:` lines: a fast retune and a full
-   channel set, 40 moves each, `0 failed`. A median over about 20 ms
-   (`20000 us`) leaves too little of a 64 ms AWDL entry; report it.
+4. **Channel moves.** Two `test-switch:` lines, 40 moves each, `0 failed`:
+   AWDL's channel to another at the same width (`fast retune`, the moves
+   the station makes; about 2 ms) and to 165 at 20 MHz (`full channel
+   set`; about 15 ms). A fast-retune median over a few ms is a
+   regression; report it.
 5. **The station.** For each network: `connected: True`, a `TAP address`
    with a gateway, 20 ping replies and a `download:` line. The radio's
    `station:` lines every 30 s carry the counters: `retried by the AP` near

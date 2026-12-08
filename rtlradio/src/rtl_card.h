@@ -29,23 +29,28 @@ public:
   virtual void clear_station() = 0;
 };
 
-/* Which 20 MHz channel of its 40/80 MHz block `channel` is (0 for the
- * lowest), the blocks being 802.11's on 5 GHz; 0 at 20 MHz and on 2.4 GHz.
- * A move that keeps the band, the width and this index can take devourer's
- * fast retune, which leaves the primary channel bits alone. */
-inline unsigned primary_index(uint8_t channel, uint8_t width_mhz) {
-  if (channel <= 14 || width_mhz < 40 || channel == 165) return 0;
-  const unsigned base = channel >= 149 ? 149 : 36;
-  const unsigned n = (channel - base) / 4;
-  return width_mhz >= 80 ? n % 4 : n % 2;
+/* devourer's Jaguar3 tunes 40 and 80 MHz with `channel` as the LOWEST 20 MHz
+ * of the block (centre channel + 2 / + 6, primary code "lowest"), whatever
+ * 802.11's blocks say: AWDL on 44 at 80 MHz is centre 50 (seen on the card,
+ * docs/RTL8822CE.md). The primary is then always `channel`, which is all the
+ * station needs: it asks the AP for 20 MHz frames only (max_width 20), sent
+ * on the AP's primary. */
+
+/* The widest of `width_mhz` that fits above `channel` the way devourer tunes
+ * it (the block's centre at most 165); 20 on 2.4 GHz. */
+inline uint8_t fit_width(uint8_t channel, uint8_t width_mhz) {
+  if (channel <= 14 || channel < 36) return 20;
+  if (width_mhz >= 80 && channel + 6 <= 165) return 80;
+  if (width_mhz >= 40 && channel + 2 <= 165) return 40;
+  return 20;
 }
 
-/* Whether `width_mhz` fits around `channel` (5 GHz blocks; 2.4 GHz and 165
- * are 20 MHz only here). */
-inline uint8_t fit_width(uint8_t channel, uint8_t width_mhz) {
-  if (channel <= 14 || channel == 165 || channel > 165) return 20;
-  if (channel > 144 && channel < 149) return 20;
-  return width_mhz >= 80 ? 80 : width_mhz >= 40 ? 40 : 20;
+/* Whether devourer's fast retune can make this move: same band, same width.
+ * Its primary code never changes at a given width (always the lowest), so the
+ * 5 GHz channel itself does not matter. Seen on the card: about 2 ms, against
+ * about 15 ms for the full channel set. */
+inline bool fast_move(uint8_t from, uint8_t from_width, uint8_t to, uint8_t to_width) {
+  return from_width == to_width && (from <= 14) == (to <= 14);
 }
 
 } // namespace rtlsta
