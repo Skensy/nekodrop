@@ -1,4 +1,4 @@
-# nekodrop diagnostic report: everything a bug report needs, in one file.
+﻿# nekodrop diagnostic report: everything a bug report needs, in one file.
 # Start menu -> "nekodrop - diagnostic report", the tray menu, or run this.
 # Needs administrator rights (the service's logs and the driver state are
 # readable by administrators only); it asks for them itself.
