@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 
 namespace NekoDrop;
 
@@ -23,6 +24,11 @@ static class UpdateSourceSelfTest
         {
             Console.WriteLine($"{name}: {(ok ? "ok" : "FAIL")}");
             if (!ok) failed++;
+        }
+        static bool Throws(Action a)
+        {
+            try { a(); return false; }
+            catch (Exception) { return true; }
         }
 
         var github = Updater.DownloadSources(Url, "github");
@@ -67,6 +73,33 @@ static class UpdateSourceSelfTest
         const string tagPage = "<a href=\"/zheznanohana/nekodrop/releases/tag/v9.9.9\">x</a><a href=\"/zheznanohana/nekodrop/releases/tag/v1.0.0\">";
         var (_, pageTag, _) = Updater.BestTagFromPage(tagPage);
         Check("releases page yields the newest tag", pageTag == "v9.9.9");
+
+        // The downloaded installer is checked through a handle that refuses writers and
+        // kept open until it has started: it cannot be swapped after the SHA-256 check.
+        var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nekodrop-update-selftest-" + Environment.ProcessId);
+        System.IO.Directory.CreateDirectory(dir);
+        try
+        {
+            var setup = System.IO.Path.Combine(dir, "it's-setup.exe");
+            System.IO.File.WriteAllText(setup, "abc");
+            const string abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+            using (var held = Task.Run(() => Updater.HoldVerified(setup, abc.ToUpperInvariant())).GetAwaiter().GetResult())
+            {
+                Check("matching hash is held", held is not null && held.Position == 0);
+                Check("held file refuses writers", Throws(() => System.IO.File.WriteAllText(setup, "evil")));
+                Check("held file refuses delete", Throws(() => System.IO.File.Delete(setup)));
+                Check("held file still readable", System.IO.File.ReadAllText(setup) == "abc");
+            }
+            Check("released after dispose", !Throws(() => System.IO.File.WriteAllText(setup, "abd")));
+            Check("mismatched hash is not held", Task.Run(() => Updater.HoldVerified(setup, abc)).GetAwaiter().GetResult() is null);
+            Check("mismatch leaves the file free", !Throws(() => System.IO.File.Delete(setup)));
+
+            var cmd = Updater.CleanupCommand(setup, abc.ToUpperInvariant(), true);
+            Check("cleanup quotes the path", cmd.StartsWith("$Installer = '" + setup.Replace("'", "''") + "'\n"));
+            Check("cleanup checks the lowercase hash", cmd.Contains("$Sha256 = '" + abc + "'\n"));
+            Check("cleanup passes ShowApp", cmd.Contains("$ShowApp = $true\n") && Updater.CleanupCommand(setup, abc, false).Contains("$ShowApp = $false\n"));
+        }
+        finally { try { System.IO.Directory.Delete(dir, true); } catch (Exception) { } }
 
         Console.WriteLine(failed == 0 ? "update-selftest: OK" : $"update-selftest: {failed} failed");
         return failed;

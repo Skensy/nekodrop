@@ -483,17 +483,22 @@ public static class Updater
                 errors.Add($"{Host(attempt)}: {e.Message}");
                 continue;
             }
-            string hash;
-            await using (var f = File.OpenRead(path))
-                hash = Convert.ToHexString(await SHA256.HashDataAsync(f)).ToLowerInvariant();
-            if (hash != r.Sha256)
+            // Checked through a handle that refuses writers, and kept until the installer
+            // (or the helper that checks it again under its own lock) has started: the
+            // file cannot be swapped between the check and the elevated run.
+            var held = await HoldVerified(path, r.Sha256);
+            if (held is null)
             {
                 TryDelete(path);
                 errors.Add($"{Host(attempt)}: the download does not match the published SHA-256");
                 continue;
             }
-            // The installer closes this app itself (CloseApplications) and starts it again afterwards.
-            StartInstaller(path, deleteAfterInstall, showWindow);
+            await using (held)
+            {
+                // The installer closes this app itself (CloseApplications) and starts it again afterwards.
+                try { StartInstaller(path, r.Sha256, deleteAfterInstall, showWindow); }
+                catch (System.ComponentModel.Win32Exception e) { return "the installer did not start: " + e.Message; }
+            }
             return "";
         }
         return errors.Count == 0 ? "the download failed" : string.Join("; ", errors);
@@ -625,6 +630,21 @@ public static class Updater
         }
     }
 
+    /// <summary>The file opened so that nobody can write, replace or delete it, if its
+    /// SHA-256 is <paramref name="sha256"/>; otherwise null (and the file is closed).</summary>
+    internal static async Task<FileStream?> HoldVerified(string path, string sha256)
+    {
+        var held = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            var hash = Convert.ToHexString(await SHA256.HashDataAsync(held)).ToLowerInvariant();
+            if (hash == sha256.ToLowerInvariant()) { held.Position = 0; return held; }
+        }
+        catch (Exception) { }
+        await held.DisposeAsync();
+        return null;
+    }
+
     /// <summary>
     /// Starts the installer. With deleteAfterInstall, a detached PowerShell helper
     /// waits for the installer and removes the setup file only after a successful
@@ -632,7 +652,7 @@ public static class Updater
     /// outside this process. showWindow asks the installer to open the main panel
     /// instead of starting the new version in the background.
     /// </summary>
-    static void StartInstaller(string path, bool deleteAfterInstall, bool showWindow)
+    static void StartInstaller(string path, string sha256, bool deleteAfterInstall, bool showWindow)
     {
         if (!deleteAfterInstall)
         {
@@ -640,11 +660,10 @@ public static class Updater
             return;
         }
 
-        string? helper = null;
         try
         {
-            helper = Path.Combine(Path.GetDirectoryName(path)!, $"{Path.GetFileNameWithoutExtension(path)}-cleanup.ps1");
-            File.WriteAllText(helper, CleanupScript);
+            // The helper runs from its command line, not from a .ps1 beside the download
+            // that could be changed before PowerShell read it.
             var powershell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
             var psi = new ProcessStartInfo(powershell)
             {
@@ -656,24 +675,24 @@ public static class Updater
             psi.ArgumentList.Add("-NonInteractive");
             psi.ArgumentList.Add("-ExecutionPolicy");
             psi.ArgumentList.Add("Bypass");
-            psi.ArgumentList.Add("-File");
-            psi.ArgumentList.Add(helper);
-            psi.ArgumentList.Add("-Installer");
-            psi.ArgumentList.Add(path);
-            if (showWindow) psi.ArgumentList.Add("-ShowApp");
+            psi.ArgumentList.Add("-EncodedCommand");
+            psi.ArgumentList.Add(Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(CleanupCommand(path, sha256, showWindow))));
             Process.Start(psi);
         }
         catch (Exception)
         {
             // If the helper cannot start, still run the update; leaving the file is
             // better than blocking the installation.
-            if (helper is not null)
-            {
-                try { File.Delete(helper); } catch (Exception) { }
-            }
             Process.Start(InstallerStart(path, showWindow));
         }
     }
+
+    /// <summary>The cleanup helper: checks the installer's SHA-256 again under a lock that
+    /// refuses writers, starts it, and deletes it once it exits successfully.</summary>
+    internal static string CleanupCommand(string installer, string sha256, bool showApp) =>
+        "$Installer = '" + installer.Replace("'", "''") + "'\n" +
+        "$Sha256 = '" + sha256.ToLowerInvariant().Replace("'", "''") + "'\n" +
+        "$ShowApp = $" + (showApp ? "true" : "false") + "\n" + CleanupScript;
 
     static ProcessStartInfo InstallerStart(string path, bool showWindow)
     {
@@ -682,17 +701,23 @@ public static class Updater
     }
 
     const string CleanupScript = """
-param([Parameter(Mandatory = $true)][string]$Installer, [switch]$ShowApp)
 $ErrorActionPreference = 'SilentlyContinue'
+$lock = $null
 try {
+    $lock = [IO.File]::Open($Installer, 'Open', 'Read', 'Read')
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $hash = ([BitConverter]::ToString($sha.ComputeHash($lock)) -replace '-', '').ToLowerInvariant()
+    if ($hash -ne $Sha256) { $lock.Dispose(); $lock = $null; Remove-Item -LiteralPath $Installer -Force; return }
     $setupArgs = @('/SILENT', '/NORESTART')
     if ($ShowApp) { $setupArgs += '/SHOWAPP' }
     $p = Start-Process -FilePath $Installer -ArgumentList $setupArgs -PassThru -ErrorAction Stop
+    $lock.Dispose(); $lock = $null
     if ($p.WaitForExit(1800000) -and $p.ExitCode -eq 0) {
         Remove-Item -LiteralPath $Installer -Force
     }
 } catch {
+} finally {
+    if ($lock) { $lock.Dispose() }
 }
-Remove-Item -LiteralPath $PSCommandPath -Force
 """;
 }
