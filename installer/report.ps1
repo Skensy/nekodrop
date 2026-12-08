@@ -407,6 +407,10 @@ function Get-FirewallBlockWarning($rules, [string]$installDir) {
 
 if ($SelfTest) {
   $fail = @()
+  # report.cmd runs Windows PowerShell 5.1, which reads a script without a byte order
+  # mark in the ANSI code page: the Chinese patterns below then never match.
+  $head = [IO.File]::ReadAllBytes($PSCommandPath)[0..2]
+  if (($head -join ',') -ne '239,187,191') { $fail += 'report.ps1 has lost its UTF-8 byte order mark' }
   if (Get-AirDropPortWarning @('Start Port   End Port', '8770 8770')) { $fail += 'port 8770 is not a receiver port' }
   if ((Get-AirDropPortWarning @(' 18771   18771 *', '18771 18772')) -notlike '*2 of 27*18771*tries other ports*') {
     $fail += 'overlapping exclusions in a spare range should still leave fallback ports'
