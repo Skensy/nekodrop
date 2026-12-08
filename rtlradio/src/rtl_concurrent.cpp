@@ -297,7 +297,12 @@ struct Concurrent::Impl {
       say("event: wifi failed");
       return;
     }
-    cfg.block_ack = false; /* the AP's sessions are declined: no reorder buffer on the host */
+    /* The AP's receive Block Ack sessions are taken whatever sta.conf's ba
+     * says (that line is the Intel data-plane option): the MAC answers the
+     * A-MPDUs, WifiStation reorders, RtlStation's replay window takes the
+     * retries. Without them the AP sent one frame per channel access. No TX
+     * aggregation: RtlStation is not sta_tx_agg_capable. */
+    cfg.block_ack = true;
     cfg.he = false;
     /* 20 MHz frames only: devourer tunes a wide block above the primary, not
      * 802.11's block around it (rtl_card.h), so the AP's 40/80 MHz frames
@@ -672,6 +677,13 @@ struct Concurrent::Impl {
                static_cast<unsigned long long>(moves), static_cast<unsigned long long>(moves ? move_us / moves : 0),
                static_cast<unsigned long long>(move_us_max), static_cast<unsigned long long>(waited),
                static_cast<unsigned long long>(dropped)));
+    if (s.ba_sessions && sta)
+      say(format("station: Block Ack: %llu sessions, %llu frames opened late (A-MPDU retries), reorder %llu "
+                 "duplicates, %llu timeouts, %llu resyncs",
+                 static_cast<unsigned long long>(s.ba_sessions), static_cast<unsigned long long>(s.rx_late),
+                 static_cast<unsigned long long>(sta->rx_reorder_duplicates()),
+                 static_cast<unsigned long long>(sta->rx_reorder_timeouts()),
+                 static_cast<unsigned long long>(sta->rx_reorder_resyncs())));
   }
 
   void run() {

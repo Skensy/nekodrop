@@ -44,8 +44,9 @@ bool RtlStation::sta_join(const StaParams &p) {
   _tx_pn = 0;
   _tx_seq = 0;
   _qos_seq = 0;
-  std::memset(_rx_pn, 0, sizeof(_rx_pn));
+  for (auto &w : _rx_pn) w.reset();
   std::memset(_rx_group_pn, 0, sizeof(_rx_group_pn));
+  _rx_ba = 0;
   _last_rx_seq[0] = _last_rx_seq[1] = -1;
   _held.clear();
   _ready.clear();
@@ -74,14 +75,27 @@ bool RtlStation::sta_set_key(bool group, unsigned key_index, const uint8_t key[1
     return _gtk[id].set(key);
   }
   _tx_pn = 0;
-  std::memset(_rx_pn, 0, sizeof(_rx_pn));
+  for (auto &w : _rx_pn) w.reset();
   return _ptk.set(key);
+}
+
+bool RtlStation::sta_add_rx_ba(unsigned tid, uint16_t, uint16_t) {
+  if (!_active || tid >= 16) return false;
+  if (!rx_ba(tid)) _stats.ba_sessions++;
+  _rx_ba = static_cast<uint16_t>(_rx_ba | (1u << tid));
+  return true;
+}
+
+bool RtlStation::sta_remove_rx_ba(unsigned tid) {
+  if (tid < 16) _rx_ba = static_cast<uint16_t>(_rx_ba & ~(1u << tid));
+  return true;
 }
 
 void RtlStation::sta_leave() {
   if (_armed) _card.clear_station();
   _armed = false;
   _active = _associated = false;
+  _rx_ba = 0;
   _ptk.clear();
   for (auto &k : _gtk) k.clear();
   _held.clear();
@@ -216,12 +230,24 @@ void RtlStation::receive(const uint8_t *f, size_t len, int8_t dbm, uint8_t chann
     return;
   }
   const uint64_t pn = ccmp::packet_number(f + h);
-  uint64_t &last = group ? _rx_group_pn[key_id] : _rx_pn[data ? (tid & 0x0f) : kReplayMgmt];
-  if (pn <= last) {
-    _stats.rx_replay++;
-    return;
+  if (group) {
+    uint64_t &last = _rx_group_pn[key_id];
+    if (pn <= last) {
+      _stats.rx_replay++;
+      return;
+    }
+    last = pn;
+  } else {
+    /* Under Block Ack the AP's retries come after later frames of the same
+     * TID: their numbers go through once, below the highest. */
+    PnWindow &w = _rx_pn[data ? (tid & 0x0f) : kReplayMgmt];
+    const bool late = pn <= w.top();
+    if (!w.accept(pn, data && rx_ba(tid))) {
+      _stats.rx_replay++;
+      return;
+    }
+    if (late) _stats.rx_late++;
   }
-  last = pn;
   _stats.rx_opened++;
   r.opened = true;
   _ready.push_back(std::move(r));

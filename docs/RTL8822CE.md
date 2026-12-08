@@ -144,9 +144,26 @@ moves AWDL there once (after its usual idle and steady-peer wait) and
 remembers it, so AWDL and the station share one channel and nothing moves.
 In On-Demand mode the rule is unchanged.
 
-The AP's Block Ack requests are still declined (`cfg.block_ack = false`):
-the host has no reorder buffer for the station yet, so the router sends
-one frame at a time.
+**Receive Block Ack.** The AP asked for a Block Ack session on TID 0 at
+every join, and the station declined. The router then sent one frame per
+channel access. The station now takes the session (`cfg.block_ack = true`
+in `rtl_concurrent.cpp`, whatever `sta.conf`'s Intel-only `ba` line says):
+- **The MAC** answers the A-MPDUs addressed to port 1, as rtw88's does: it
+  sets nothing per session.
+- **WifiStation's `RxBaReorder`** puts the MPDUs back in sequence order.
+- **RtlStation's replay check** opens a TID's CCMP packet numbers out of
+  order, each once, within 128 of the highest (`PnWindow`, the RFC 4303
+  window), while that TID has a session. Without one it stays strict.
+
+The AP's Block Ack Requests are not passed to the reorder buffer, so a lost
+MPDU holds the window for at most its 40 ms stall timeout. No TX
+aggregation: RtlStation is not `sta_tx_agg_capable`.
+
+**Untested on the card:** whether the Jaguar3 MAC answers A-MPDUs on port 1
+in devourer's monitor configuration. Each report line
+`station: Block Ack: N sessions, M frames opened late ...` shows it. A high
+`retried by the AP` count together with slow browsing means the AP hears no
+Block Acks. In that case, set `cfg.block_ack` back to false.
 
 ### Where it lives
 

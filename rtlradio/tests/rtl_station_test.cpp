@@ -75,6 +75,20 @@ void test_channels() {
   check(!fast_move(44, 80, 165, 20) && !fast_move(44, 20, 6, 20), "width or band change: full set");
 }
 
+void test_pn_window() {
+  rtlsta::PnWindow w;
+  w.reset();
+  check(!w.accept(0, true), "packet number 0 never goes through");
+  check(w.accept(1, false) && w.accept(5, false), "rising numbers in order");
+  check(!w.accept(3, false), "in order: below the highest is a replay");
+  check(w.accept(3, true) && !w.accept(3, true), "reordering: once inside the window");
+  check(!w.accept(5, true), "the highest again is a replay");
+  check(w.accept(200, true) && !w.accept(200 - rtlsta::PnWindow::kSpan, true), "below the window is a replay");
+  check(w.accept(200 - rtlsta::PnWindow::kSpan + 1, true), "the window's oldest number goes through");
+  check(w.accept(260, true) && w.accept(199, true) && !w.accept(199, true), "a new number 61 below, once, after a 60 shift");
+  check(w.accept(330, true) && !w.accept(260, true), "a seen number kept across a 70 shift");
+}
+
 void test_station() {
   FakeCard card;
   std::vector<std::string> log;
@@ -167,6 +181,31 @@ void test_station() {
   st.receive(b.data(), b.size(), -40, 36);
   check(st.take(rx) && rx.len == b.size() && rx.status == 0, "plain broadcast");
 
+  /* Without Block Ack a number below the highest is a replay; with a
+   * session on the TID it goes through once (an A-MPDU retry). */
+  {
+    const auto seal = [&](uint16_t seq, uint64_t pn) {
+      std::vector<uint8_t> out;
+      const auto pl = from_ap(kUs, seq, "agg");
+      check(ap_key.seal(pl.data(), pl.size(), pn, 0, out), "AP seals an aggregate frame");
+      return out;
+    };
+    const uint64_t replays = st.stats().rx_replay;
+    const auto p12 = seal(20, 12), p11 = seal(19, 11), p14 = seal(22, 14), p13 = seal(21, 13);
+    st.receive(p12.data(), p12.size(), -40, 36);
+    check(st.take(rx), "in order without a session");
+    st.receive(p11.data(), p11.size(), -40, 36);
+    check(!st.take(rx) && st.stats().rx_replay == replays + 1, "late number dropped without a session");
+    check(st.sta_add_rx_ba(0, 19, 64) && st.rx_ba(0) && st.stats().ba_sessions == 1, "session on TID 0");
+    st.receive(p14.data(), p14.size(), -40, 36);
+    check(st.take(rx), "ahead with a session");
+    st.receive(p13.data(), p13.size(), -40, 36);
+    check(st.take(rx) && st.stats().rx_late == 1, "late number opened once with a session");
+    st.receive(p13.data(), p13.size(), -40, 36);
+    check(!st.take(rx) && st.stats().rx_replay == replays + 2, "the same late number again is a replay");
+    check(st.sta_remove_rx_ba(0) && !st.rx_ba(0), "session closed");
+  }
+
   /* Power save around a move. */
   card.sent.clear();
   check(st.send_null(true), "sleep null sent");
@@ -182,6 +221,7 @@ void test_station() {
 
 int main() {
   test_channels();
+  test_pn_window();
   test_station();
   if (g_failed) {
     std::printf("rtl_station_test: %d failed\n", g_failed);
