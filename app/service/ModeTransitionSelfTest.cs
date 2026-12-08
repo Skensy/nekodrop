@@ -142,6 +142,17 @@ static class ModeTransitionSelfTest
         Supervisor.GuardedRound(() => throw new InvalidOperationException("sync"), watchdogLog.Add).GetAwaiter().GetResult();
         Check(watchdogLog.Count == 3, "a round that throws before its first await is caught too");
 
+        var typed = System.Text.Json.Nodes.JsonNode.Parse("""{"on":true,"off":false,"channel":44,"ssid":"home"}""")!.AsObject();
+        var mistyped = System.Text.Json.Nodes.JsonNode.Parse("""{"on":"yes","channel":"44","seconds":1.5,"ssid":7,"auto":null}""")!.AsObject();
+        Check(ControlPipe.Flag(typed, "on", false) && !ControlPipe.Flag(typed, "off", true) &&
+              ControlPipe.Number(typed, "channel") == 44 && ControlPipe.Text(typed, "ssid") == "home",
+              "pipe command values of the right JSON type are read");
+        Check(!ControlPipe.Flag(mistyped, "on", false) && ControlPipe.Flag(mistyped, "on", true) &&
+              ControlPipe.Number(mistyped, "channel") is null && ControlPipe.Number(mistyped, "seconds") is null &&
+              ControlPipe.Text(mistyped, "ssid") is null && ControlPipe.MaybeFlag(mistyped, "auto") is null &&
+              ControlPipe.Flag(null, "on", true) && ControlPipe.Text(null, "do") is null,
+              "pipe command values of the wrong JSON type fall back instead of throwing (it dropped the connection)");
+
         Check(ControlPipe.ParseMode("concurrent") == NetMode.Concurrent && ControlPipe.ParseMode("OnDemand") == NetMode.OnDemand &&
               ControlPipe.ParseMode("off") == NetMode.Off,
               "the pipe takes the three mode names in any case");

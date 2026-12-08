@@ -12,7 +12,7 @@ public sealed partial class Supervisor
     /// <summary>service.log moves to service.log.1 at this size (the radio adds ~3 lines every 5 s).</summary>
     const long LogFileLimit = 8 * 1024 * 1024;
 
-    void Say(string line)
+    internal void Say(string line)
     {
         Log?.Invoke(line);
         try
