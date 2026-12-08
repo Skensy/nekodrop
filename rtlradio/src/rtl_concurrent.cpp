@@ -689,12 +689,15 @@ struct Concurrent::Impl {
   void run() {
     /* Millisecond steps (and the 1 ms timer they need) only while there is a
      * station or a scan to clock; otherwise the worker sleeps until the
-     * service writes or the radio stops, and AWDL runs as without it. */
+     * service writes or the radio stops, and AWDL runs as without it. A
+     * station that failed (or is idle) and is off the air has nothing to
+     * clock: it used to keep the 1 ms timer for the rest of the session. */
     bool fine = false;
     auto last_report = Clock::now();
     std::deque<Event> batch;
     while (!stopping) {
-      const bool busy = sta || scan.active || at_ch != awdl_ch || at_w != awdl_w;
+      const bool busy =
+          station_on_air() || joining() || running() || scan.active || at_ch != awdl_ch || at_w != awdl_w;
       if (busy != fine) {
         busy ? timeBeginPeriod(1) : timeEndPeriod(1);
         fine = busy;
