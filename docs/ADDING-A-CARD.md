@@ -46,7 +46,7 @@ only the detected vendor's backend.
 | MediaTek | `Mt7902` | `nekodrop-radio-mt.exe` (`mtradio/`) | MT7902 | 5 GHz |
 | MediaTek | `Mt7925` | `nekodrop-radio-mt.exe --mt7925` | MT7925, RZ717 | 5 GHz |
 | MediaTek | `Mt792x` | `nekodrop-radio-mtk.exe` (`mtkradio/`) | MT7922 / MT7921 | 5 GHz (MT7921 on demand) |
-| Realtek | `Rtl8852` | `nekodrop-radio-rtl.exe` (winawdl / devourer) | RTL8852CE, RTL8852BE | no: on demand |
+| Realtek | `Rtl8852` | `nekodrop-radio-rtl.exe` (winawdl / devourer) | RTL8852CE, RTL8852BE, RTL8822CE (experimental) | no: on demand |
 | Realtek | `Rtw89` | `nekodrop-radio-rtw89.exe` (`rtw89radio/`) | RTL8922AE | no: on demand |
 
 ## Checklist / 步骤
@@ -125,6 +125,7 @@ driver ("a wheel") is a one-step addition; the rest are driver ports.
 |---|---|
 | Realtek RTL8852CE `10EC:C852` | done (winawdl + devourer) |
 | Realtek RTL8852BE `10EC:B852`/`B85B` | done, experimental (`devourer` 8852B PCIe; `10EC:B852` bring-up/RXQ/RPQ verified, two-way AirDrop with an iPhone tested on one PC); RTL8851BE `B851` remains separate |
+| Realtek RTL8822CE `10EC:C822` | done, experimental (two-way AirDrop with an iPhone confirmed on one PC): the same daemon on devourer's Jaguar3 HAL over its 88xx PCIe rings, ported to Windows by `scripts/patches/devourer-rtl8822ce.patch` (applied by `scripts/patch-radio-rtl8822ce.py`) |
 | Realtek USB adapters (RTL8812AU/8821AU/8812BU/8812CU/8852BU/8852CU…) | devourer drives them over libusb; winawdl's radio only opens PCIe, and they need a WinUSB driver |
 | Intel Ma `2729`, SnJ `2726` | `cards.h` knows them; needs the `SnJ` firmware and API 72–83 command versions (`7E40` with the GF radio runs experimentally on `ma-b0-gf-a0-89`) |
 | MediaTek MT7921/MT7922 `14C3:7961`/`0608`/`7922`/`0616` | no Windows user-mode driver yet: a port of Linux mt76 |

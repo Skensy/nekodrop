@@ -1,0 +1,797 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 38e78e8..92c1b30 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -118,11 +118,11 @@ if(DEVOURER_PCIE)
+             "DEVOURER_PCIE=ON requires Linux (vfio-pci) or Windows (register proxy).")
+     endif()
+     if(WIN32)
+-        if(NOT DEVOURER_KESTREL)
++        if(NOT DEVOURER_KESTREL AND NOT DEVOURER_JAGUAR3_8822C)
+             message(FATAL_ERROR
+-                "DEVOURER_PCIE=ON on Windows requires DEVOURER_KESTREL=ON: "
+-                "only the AX plane is ported there (the 88xx plane waits on an "
+-                "eventfd).")
++                "DEVOURER_PCIE=ON on Windows requires DEVOURER_KESTREL=ON or "
++                "DEVOURER_JAGUAR3_8822C=ON: the AX plane and the polled 88xx "
++                "plane (RTL8822CE) are the ones ported there.")
+         endif()
+         if(NOT EXISTS "${DEVOURER_REGPROXY_INCLUDE_DIR}/regproxy_ioctl.h")
+             message(FATAL_ERROR
+@@ -130,7 +130,8 @@ if(DEVOURER_PCIE)
+                 "pointing at the register proxy driver's regproxy_ioctl.h.")
+         endif()
+     endif()
+-    if(NOT DEVOURER_JAGUAR2_8821C AND NOT DEVOURER_KESTREL)
++    if(NOT DEVOURER_JAGUAR2_8821C AND NOT DEVOURER_JAGUAR3_8822C
++       AND NOT DEVOURER_KESTREL)
+         message(FATAL_ERROR
+             "DEVOURER_PCIE=ON requires DEVOURER_JAGUAR2_8821C=ON (RTL8821CE, the "
+             "88xx buffer-descriptor DMA plane) or DEVOURER_KESTREL_8852B=ON / "
+@@ -450,7 +451,7 @@ if(DEVOURER_PCIE)
+     else()
+         target_sources(devourer PRIVATE src/PcieTransportVfio.cpp)
+     endif()
+-    if(DEVOURER_JAGUAR2_8821C AND NOT WIN32)
++    if((DEVOURER_JAGUAR2_8821C AND NOT WIN32) OR DEVOURER_JAGUAR3_8822C)
+         target_sources(devourer PRIVATE src/PcieDma88xx.cpp src/PcieDma88xx.h)
+     endif()
+     if(DEVOURER_KESTREL)
+diff --git a/src/PcieDma88xx.cpp b/src/PcieDma88xx.cpp
+index 3144660..8a341f4 100644
+--- a/src/PcieDma88xx.cpp
++++ b/src/PcieDma88xx.cpp
+@@ -4,8 +4,10 @@
+ #include <cstring>
+ #include <thread>
+ 
++#if !defined(_WIN32)
+ #include <poll.h>
+ #include <unistd.h>
++#endif
+ 
+ #include "PcieDmaUtil.h"
+ #include "PcieTransport.h"
+@@ -74,6 +76,11 @@ constexpr uint32_t RING_LEN_BE = 256;      /* RTK_BEQ_TX_DESC_NUM */
+ constexpr uint32_t RING_LEN_BCN = 1;
+ constexpr uint32_t TX_BOUNCE_SZ = 32 * 1024;
+ 
++/* PCIE_CTRL (0x300) per-queue DMA stop bits 0..14 (HI0..HI7, RXQ, BK, BE,
++ * VI, VO, MG, BCN; halmac_bit_8822c.h) and REG_H2CQ_CSR BIT_STOP_H2CQ. */
++constexpr uint32_t BITS_STOP_ALL_Q = 0x7FFF;
++constexpr uint32_t BIT_STOP_H2CQ = 1u << 0;
++
+ constexpr size_t PAGE_SZ = pcie_dma::kPageSize;
+ using pcie_dma::page_align;
+ using pcie_dma::sleep_us;
+@@ -92,6 +99,25 @@ inline void bd_write(volatile uint8_t *e, uint16_t buf_size, uint16_t psb_len,
+ }
+ 
+ 
++/* Places the plane's DMA objects in a slab whose bus addresses are contiguous
++ * only inside `chunk` bytes (0: one run). An object that would straddle a
++ * chunk boundary starts at the next chunk instead. */
++struct Placer {
++  size_t chunk;
++  size_t cur = 0;
++  size_t place(size_t len, size_t align) {
++    cur = (cur + align - 1) & ~(align - 1);
++    if (chunk && cur / chunk != (cur + len - 1) / chunk)
++      cur = (cur / chunk + 1) * chunk;
++    const size_t at = cur;
++    cur += len;
++    return at;
++  }
++};
++
++/* What the Windows backend hands out: locked 2 MiB blocks. */
++constexpr size_t kWorstChunk = size_t{2} << 20;
++
+ struct QueueRegs {
+   uint32_t len;
+   uint16_t desa, num, idx;
+@@ -129,44 +155,75 @@ PcieDma88xx::PcieDma88xx(PcieTransport &t, Logger_t logger,
+     : _t(t), _logger(std::move(logger)), _rx_ring_len(rx_ring_len),
+       _rx_buf_size(rx_buf_size), _rx_poll_us(rx_poll_us) {}
+ 
++uint32_t PcieDma88xx::rx_ring_len() const {
++#if defined(_WIN32)
++  /* Every DMA object must sit below 4 GiB (32-bit BD addresses), and Windows
++   * hands the slab out as locked 2 MiB blocks: 256 buffers keep it to two
++   * such blocks. */
++  return _rx_ring_len < 256 ? _rx_ring_len : 256;
++#else
++  return _rx_ring_len;
++#endif
++}
++
++size_t PcieDma88xx::layout(size_t chunk, Layout *out) const {
++  /* Sections, in order: 8 TX BD rings (one page each: BE at 256x16 = 4 KiB is
++   * the largest), 8 TX bounce buffers (32 KiB; sync TX = one in flight per
++   * queue), the RX BD ring, the RX buffers. Unchunked, this is the original
++   * contiguous layout. */
++  Placer p{chunk};
++  Layout l;
++  for (int q = 0; q < Q_MAX; q++)
++    l.txbd[q] = p.place(PAGE_SZ, PAGE_SZ);
++  for (int q = 0; q < Q_MAX; q++)
++    l.bounce[q] = p.place(TX_BOUNCE_SZ, PAGE_SZ);
++  const uint32_t rxn = rx_ring_len();
++  l.rxbd = p.place(page_align(rxn * RX_BD_SZ), PAGE_SZ);
++  l.rxbuf.resize(rxn);
++  for (uint32_t i = 0; i < rxn; i++)
++    l.rxbuf[i] = p.place(_rx_buf_size, i == 0 ? PAGE_SZ : 8);
++  if (out)
++    *out = std::move(l);
++  return page_align(p.cur);
++}
++
+ size_t PcieDma88xx::slab_bytes() const {
+-  /* Slab layout (page-aligned sections):
+-   *   [0]  8 × TX BD rings   (4 KiB each — BE at 256×16 = 4 KiB is the max)
+-   *   [1]  8 × TX bounce      (32 KiB each; sync TX = one in flight per queue)
+-   *   [2]  RX BD ring         (rx_ring_len × 8)
+-   *   [3]  RX buffers         (rx_ring_len × rx_buf_size) */
+-  const uint32_t rxn = _rx_ring_len;
+-  size_t off_txbd = 0;
+-  size_t off_bounce = off_txbd + Q_MAX * PAGE_SZ;
+-  size_t off_rxbd = off_bounce + Q_MAX * TX_BOUNCE_SZ;
+-  size_t off_rxbuf = off_rxbd + page_align(rxn * RX_BD_SZ);
+-  return page_align(off_rxbuf + static_cast<size_t>(rxn) * _rx_buf_size);
++  /* Sized for the worst chunking any host backend uses, so the layout attach()
++   * computes for the real slab always fits. */
++  const size_t chunked = layout(kWorstChunk, nullptr);
++  const size_t flat = layout(0, nullptr);
++  return chunked > flat ? chunked : flat;
+ }
+ 
+ bool PcieDma88xx::attach(const DmaSlab &dma) {
+-  /* The bounce buffers and RX buffers here are laid out for one bus run. */
+-  if (dma.chunk_bytes != 0) {
+-    _logger->error("PcieDma88xx: a chunked DMA slab is not supported");
++  if (dma.head_bytes != 0) {
++    _logger->error("PcieDma88xx: a slab with a single-page head is not "
++                   "supported");
++    return false;
++  }
++  Layout l;
++  const size_t need = layout(dma.chunk_bytes, &l);
++  if (need > dma.len) {
++    _logger->error("PcieDma88xx: slab of {} bytes, layout needs {}", dma.len,
++                   need);
++    return false;
++  }
++  auto va = [&](size_t off) { return dma.va + off; };
++  auto iova = [&](size_t off) { return dma.iova(off); };
++  /* 32-bit buffer descriptors: every bus address must sit below 4 GiB. */
++  const uint64_t top = dma.iova(need - 1);
++  if (top >> 32) {
++    _logger->error("PcieDma88xx: DMA slab reaches 0x{:x}, above the 32-bit "
++                   "reach of the 88xx buffer descriptors",
++                   top);
+     return false;
+   }
+-  uint8_t *const slab = dma.va;
+-  const uint64_t slab_iova = dma.iova(0);
+-  const uint32_t rxn = _rx_ring_len;
+-  size_t off_txbd = 0;
+-  size_t off_bounce = off_txbd + Q_MAX * PAGE_SZ;
+-  size_t off_rxbd = off_bounce + Q_MAX * TX_BOUNCE_SZ;
+-  size_t off_rxbuf = off_rxbd + page_align(rxn * RX_BD_SZ);
+-
+-  auto va = [&](size_t off) { return slab + off; };
+-  auto iova = [&](size_t off) { return slab_iova + off; };
+ 
+   for (int q = 0; q < Q_MAX; q++) {
+-    size_t bd_off = off_txbd + static_cast<size_t>(q) * PAGE_SZ;
+-    size_t bo_off = off_bounce + static_cast<size_t>(q) * TX_BOUNCE_SZ;
+-    _tx[q].bd = va(bd_off);
+-    _tx[q].bd_iova = iova(bd_off);
+-    _tx[q].bounce = va(bo_off);
+-    _tx[q].bounce_iova = iova(bo_off);
++    _tx[q].bd = va(l.txbd[q]);
++    _tx[q].bd_iova = iova(l.txbd[q]);
++    _tx[q].bounce = va(l.bounce[q]);
++    _tx[q].bounce_iova = iova(l.bounce[q]);
+     _tx[q].bounce_len = TX_BOUNCE_SZ;
+     _tx[q].len = kQ[q].len;
+     _tx[q].wp = 0;
+@@ -175,10 +232,15 @@ bool PcieDma88xx::attach(const DmaSlab &dma) {
+     _tx[q].reg_idx = kQ[q].idx;
+   }
+ 
+-  _rx.bd = va(off_rxbd);
+-  _rx.bd_iova = iova(off_rxbd);
+-  _rx.bufs = va(off_rxbuf);
+-  _rx.bufs_iova = iova(off_rxbuf);
++  const uint32_t rxn = rx_ring_len();
++  _rx.bd = va(l.rxbd);
++  _rx.bd_iova = iova(l.rxbd);
++  _rx.buf_va.resize(rxn);
++  _rx.buf_iova.resize(rxn);
++  for (uint32_t i = 0; i < rxn; i++) {
++    _rx.buf_va[i] = va(l.rxbuf[i]);
++    _rx.buf_iova[i] = iova(l.rxbuf[i]);
++  }
+   _rx.len = rxn;
+   _rx.rp = 0;
+   for (uint32_t i = 0; i < rxn; i++)
+@@ -186,13 +248,18 @@ bool PcieDma88xx::attach(const DmaSlab &dma) {
+   return true;
+ }
+ 
++std::vector<DmaQuiesceOp> PcieDma88xx::quiesce_ops() const {
++  /* Stop every TX queue and the RX queue, then the H2C queue. */
++  return {{RTK_PCI_CTRL, BITS_STOP_ALL_Q, true},
++          {RTK_PCI_TXBD_H2CQ_CSR, BIT_STOP_H2CQ, true}};
++}
++
+ void PcieDma88xx::arm_rx_bd(uint32_t idx) {
+   /* {buf_size, total_pkt_size = 0 (HW write-back), dma} — port of
+    * rtw_pci_reset_rx_desc. */
+   bd_write(_rx.bd + static_cast<size_t>(idx) * RX_BD_SZ,
+            static_cast<uint16_t>(_rx_buf_size), 0,
+-           static_cast<uint32_t>(_rx.bufs_iova +
+-                                 static_cast<uint64_t>(idx) * _rx_buf_size));
++           static_cast<uint32_t>(_rx.buf_iova[idx]));
+ }
+ 
+ void PcieDma88xx::setup_rings() {
+@@ -242,6 +309,13 @@ void PcieDma88xx::setup_rings() {
+   _t.mmio_write<uint32_t>(RTK_PCI_CTRL, _t.mmio_read<uint32_t>(RTK_PCI_CTRL) |
+                                             BIT_RST_TRXDMA_INTF |
+                                             BIT_RX_TAG_EN);
++  /* Undo quiesce_ops(): a previous session (or the host's own driver) may
++   * have left the per-queue DMA stop bits set. */
++  _t.mmio_write<uint32_t>(RTK_PCI_CTRL, _t.mmio_read<uint32_t>(RTK_PCI_CTRL) &
++                                            ~BITS_STOP_ALL_Q);
++  _t.mmio_write<uint32_t>(RTK_PCI_TXBD_H2CQ_CSR,
++                          _t.mmio_read<uint32_t>(RTK_PCI_TXBD_H2CQ_CSR) &
++                              ~BIT_STOP_H2CQ);
+   _logger->info("PcieTransport: TRX rings programmed (RXBD {} slots @ IOVA "
+                 "0x{:x})",
+                 _rx.len, _rx.bd_iova);
+@@ -335,8 +409,12 @@ int PcieDma88xx::tx_submit_sync(int queue, const uint8_t *buf, size_t len,
+ void PcieDma88xx::rx_loop(
+     const std::function<void(const uint8_t *, int)> &on_data,
+     const std::function<bool()> &should_stop) {
++#if defined(_WIN32)
++  const bool msi = false; /* no MSI on the register proxy: polled */
++#else
+   const int msi_evt = _t.msi_fd();
+   const bool msi = msi_evt >= 0;
++#endif
+   _logger->info("PcieTransport: RX loop started ({})",
+                 msi ? "MSI+eventfd, 100 ms safety timeout" : "polled");
+   if (msi) {
+@@ -349,6 +427,7 @@ void PcieDma88xx::rx_loop(
+     uint32_t v = _t.mmio_read<uint32_t>(RTK_PCI_RXBD_IDX_MPDUQ);
+     uint32_t hw_wp = (v >> 16) & TRX_BD_IDX_MASK;
+     if (hw_wp == _rx.rp) {
++#if !defined(_WIN32)
+       if (msi) {
+         /* Wait for the MSI edge. 100 ms timeout = safety net against a lost
+          * edge (the ring index re-check above makes a spurious/late wake
+@@ -363,12 +442,13 @@ void PcieDma88xx::rx_loop(
+                                 _t.mmio_read<uint32_t>(RTK_PCI_HISR0));
+         continue;
+       }
++#endif
+       sleep_us(static_cast<unsigned>(_rx_poll_us));
+       continue;
+     }
+     std::atomic_thread_fence(std::memory_order_acquire);
+     while (_rx.rp != hw_wp && !should_stop()) {
+-      const uint8_t *buf = _rx.bufs + static_cast<size_t>(_rx.rp) * _rx_buf_size;
++      const uint8_t *buf = _rx.buf_va[_rx.rp];
+       /* Exactly one MPDU per RX BD on PCIe (no USB aggregation): usable length
+        * = 24-byte rx desc + drvinfo + shift + pkt_len, computed from the
+        * descriptor itself (the BD's total_pkt_size write-back carries the DMA
+diff --git a/src/PcieDma88xx.h b/src/PcieDma88xx.h
+index 87ddfdf..e2b662f 100644
+--- a/src/PcieDma88xx.h
++++ b/src/PcieDma88xx.h
+@@ -10,6 +10,7 @@
+ #include <atomic>
+ #include <cstdint>
+ #include <functional>
++#include <vector>
+ 
+ #include "PcieDmaPlane.h"
+ #include "logger.h"
+@@ -44,7 +45,12 @@ public:
+                 int timeout_ms) override;
+   void rx_loop(const std::function<void(const uint8_t *, int)> &on_data,
+                const std::function<bool()> &should_stop) override;
++#if defined(_WIN32)
++  bool uses_msi() const override { return false; }
++#else
+   bool uses_msi() const override { return true; }
++#endif
++  std::vector<DmaQuiesceOp> quiesce_ops() const override;
+   void irq_mask() override;
+   /* 0xFE00..0xFEFF is USB-only register space — undefined over MMIO. The
+    * jaguar users (0xFE5B/0xFE10/0xFE11) are is_usb()-gated; catch stragglers
+@@ -72,14 +78,27 @@ private:
+   struct RxRing {
+     volatile uint8_t *bd = nullptr; /* 8-byte BDs */
+     uint64_t bd_iova = 0;
+-    uint8_t *bufs = nullptr; /* rx_ring_len × rx_buf_size */
+-    uint64_t bufs_iova = 0;
++    /* One buffer per BD. Not one stride apart: on a chunked slab a buffer
++     * that would straddle a chunk starts at the next one. */
++    std::vector<uint8_t *> buf_va;
++    std::vector<uint64_t> buf_iova;
+     uint32_t len = 0;
+     uint32_t rp = 0;
+   };
+ 
+   void arm_rx_bd(uint32_t idx);
+ 
++  /* Slab offsets of every DMA object for a slab contiguous in `chunk` bytes
++   * (0: one run); returns the bytes used. */
++  struct Layout {
++    size_t txbd[Q_MAX] = {};
++    size_t bounce[Q_MAX] = {};
++    size_t rxbd = 0;
++    std::vector<size_t> rxbuf;
++  };
++  size_t layout(size_t chunk, Layout *out) const;
++  uint32_t rx_ring_len() const;
++
+   PcieTransport &_t;
+   Logger_t _logger;
+   uint32_t _rx_ring_len;
+diff --git a/src/PcieTransport.cpp b/src/PcieTransport.cpp
+index 57ac1c6..4d96e8f 100644
+--- a/src/PcieTransport.cpp
++++ b/src/PcieTransport.cpp
+@@ -4,7 +4,7 @@
+  * device lives in PcieTransportVfio.cpp (Linux) or PcieTransportWin.cpp. */
+ 
+ #include "Event.h"
+-#if defined(DEVOURER_HAVE_JAGUAR2_8821C) && !defined(_WIN32)
++#if (defined(DEVOURER_HAVE_JAGUAR2_8821C) && !defined(_WIN32)) ||     defined(DEVOURER_HAVE_JAGUAR3_8822C)
+ #include "PcieDma88xx.h"
+ #define DEVOURER_PCIE_HAVE_88XX 1
+ #endif
+diff --git a/src/WiFiDriver.cpp b/src/WiFiDriver.cpp
+index f2a12b3..1c1826b 100644
+--- a/src/WiFiDriver.cpp
++++ b/src/WiFiDriver.cpp
+@@ -403,8 +403,26 @@ std::unique_ptr<IRadio> WiFiDriver::CreateRadioPcie(
+ #endif
+   }
+ 
++  /* RTL8822CE: the Jaguar3 HAL over the same 88xx buffer-descriptor rings
++   * as the RTL8821CE (rtw88 drives both with one pci.c). */
++  if (chip_id == 0x13) {
++#if defined(DEVOURER_HAVE_JAGUAR3_8822C)
++    _logger->info("Creating RtlJaguar3Device C8822C over PCIe ({}; chip-id "
++                  "0x{:02x})",
++                  transport->bdf(), chip_id);
++    return std::make_unique<RtlJaguar3Device>(
++        RtlAdapter(std::move(transport), _logger, cfg), _logger,
++        jaguar3::ChipVariant::C8822C, cfg);
++#else
++    _logger->error("RTL8822C[E] (chip-id 0x13) detected but 8822C support not "
++                   "compiled in (DEVOURER_JAGUAR3_8822C=OFF)");
++    return nullptr;
++#endif
++  }
++
+   _logger->error("PCIe chip-id 0x{:02x} at {} is not supported over PCIe "
+-                 "(RTL8821C[E] chip-id 0x09, or RTL8852CE by PCI id 10ec:c852)",
++                 "(RTL8821C[E] chip-id 0x09, RTL8822C[E] chip-id 0x13, or "
++                 "RTL8852CE by PCI id 10ec:c852)",
+                  chip_id, transport->bdf());
+   return nullptr;
+ }
+diff --git a/src/jaguar3/HalJaguar3.cpp b/src/jaguar3/HalJaguar3.cpp
+index 55e0a27..5c67596 100644
+--- a/src/jaguar3/HalJaguar3.cpp
++++ b/src/jaguar3/HalJaguar3.cpp
+@@ -1,4 +1,5 @@
+ #include "HalJaguar3.h"
++#include "PreciseDelay.h"
+ #include "InitTimer.h"
+ #include <cstdlib>
+ #include <cstring>
+@@ -48,11 +49,11 @@ void write_bb(RtlAdapter &dev, uint32_t addr, uint32_t data) {
+    * drain is free when the queue is empty and bounded by its depth when
+    * not. */
+   case 0xfe: dev.flush_writes(); std::this_thread::sleep_for(std::chrono::milliseconds(50)); return;
+-  case 0xfd: dev.flush_writes(); std::this_thread::sleep_for(std::chrono::milliseconds(5)); return;
+-  case 0xfc: dev.flush_writes(); std::this_thread::sleep_for(std::chrono::milliseconds(1)); return;
+-  case 0xfb: dev.flush_writes(); std::this_thread::sleep_for(std::chrono::microseconds(50)); return;
+-  case 0xfa: dev.flush_writes(); std::this_thread::sleep_for(std::chrono::microseconds(5)); return;
+-  case 0xf9: dev.flush_writes(); std::this_thread::sleep_for(std::chrono::microseconds(1)); return;
++  case 0xfd: dev.flush_writes(); devourer::precise_delay_us(5 * 1000); return;
++  case 0xfc: dev.flush_writes(); devourer::precise_delay_us(1 * 1000); return;
++  case 0xfb: dev.flush_writes(); devourer::precise_delay_us(50); return;
++  case 0xfa: dev.flush_writes(); devourer::precise_delay_us(5); return;
++  case 0xf9: dev.flush_writes(); devourer::precise_delay_us(1); return;
+   default: dev.phy_set_bb_reg(static_cast<uint16_t>(addr), MASKDWORD, data);
+   }
+ }
+@@ -101,6 +102,10 @@ void HalJaguar3::rtw_hal_init(SelectedChannel channel) {
+                                    : InitTimer::XferCounter{},
+                   [this] { _device.flush_writes(); });
+ 
++  /* rtw88 order: rtw_hci_setup precedes rtw_mac_power_on. On PCIe this
++   * programs the TRX buffer-descriptor rings (the DLFW rsvd-page download
++   * rides the BCN ring); no-op on USB. */
++  _device.hci_setup();
+   _macinit.pre_init_system_cfg();
+   timer.stage("pre_init_system_cfg");
+   power_on();                 /* mac_power_switch(on) — card_en_flow */
+@@ -146,7 +151,8 @@ void HalJaguar3::rtw_hal_init(SelectedChannel channel) {
+    * was 0 during the pre-queue-init FW stage, so a beacon rsvd-page download
+    * would otherwise target page 0 instead of the real boundary. */
+   _fw.set_rsvd_boundary(_macinit.rsvd_boundary());
+-  _macinit.init_usb_cfg();         /* USB RX-DMA mode — RX delivery to bulk-IN */
++  if (_device.is_usb())
++    _macinit.init_usb_cfg();       /* USB RX-DMA mode — RX delivery to bulk-IN */
+   _macinit.enable_bb_rf(true);     /* set_hw_value(EN_BB_RF) */
+   timer.stage("usb_cfg_bbrf");
+   apply_bb_rf_agc_tables(&timer);  /* init_phy: BB + AGC + RF tables */
+@@ -612,7 +618,7 @@ uint8_t HalJaguar3::efuse_phys_read_8822e(uint16_t addr) {
+   _device.rtw_write32(EFC, v);
+   _device.flush_writes(); /* the 50 µs settle counts from the trigger landing */
+   for (int i = 0; i < 1000; ++i) {
+-    std::this_thread::sleep_for(std::chrono::microseconds(50));
++    devourer::precise_delay_us(50);
+     uint32_t t = _device.rtw_read32(EFC);
+     if (t & kRdy)
+       return static_cast<uint8_t>(t & 0xff);
+@@ -957,44 +963,127 @@ const PwrCfg kPwrOff8822cUsb[] = {
+     {0x0005, PC_WRITE, static_cast<uint8_t>(B(3) | B(4)), B(3)},
+     {0, PC_END, 0, 0},
+ };
++
++#if defined(DEVOURER_HAVE_PCIE)
++/* RTL8822CE (PCIe) power sequences: the in-tree rtw88 rtw8822c.c tables
++ * (v6.12), keeping the PCI- and ALL-interface rows and dropping the USB/SDIO
++ * ones. The PCI-only rows gate the PCIe reference clock around the 0x06[1]
++ * poll (0x75[0]), set 0x74[5]/clear 0x71[4] and run the 0x62/0x61 bit dance;
++ * card-disable ends in 0x05[2] (the USB flow's 0x05[3] is USB/SDIO only). */
++const PwrCfg kPwrOn8822cPcie[] = {
++    /* --- card-disable -> card-emulation --- */
++    {0x002E, PC_WRITE, B(2), B(2)},
++    {0x002D, PC_WRITE, B(0), 0},
++    {0x007F, PC_WRITE, B(7), 0},
++    {0x0005, PC_WRITE, static_cast<uint8_t>(B(3) | B(4) | B(7)), 0},
++    /* --- card-emulation -> active --- */
++    {0x0005, PC_WRITE, static_cast<uint8_t>(B(4) | B(3) | B(2)), 0},
++    {0x0075, PC_WRITE, B(0), B(0)},
++    {0x0006, PC_POLL, B(1), B(1)},
++    {0x0075, PC_WRITE, B(0), 0},
++    {0x002E, PC_WRITE, B(3), 0},
++    {0x0006, PC_WRITE, B(0), B(0)},
++    {0x0005, PC_WRITE, static_cast<uint8_t>(B(4) | B(3)), 0},
++    {0x1018, PC_WRITE, B(2), B(2)},
++    {0x0005, PC_WRITE, B(0), B(0)},
++    {0x0005, PC_POLL, B(0), 0},
++    {0x0074, PC_WRITE, B(5), B(5)},
++    {0x0071, PC_WRITE, B(4), 0},
++    {0x0062, PC_WRITE, static_cast<uint8_t>(B(7) | B(6) | B(5)),
++     static_cast<uint8_t>(B(7) | B(6) | B(5))},
++    {0x0061, PC_WRITE, static_cast<uint8_t>(B(7) | B(6) | B(5)), 0},
++    {0x001F, PC_WRITE, static_cast<uint8_t>(B(7) | B(6)), B(7)},
++    {0x00EF, PC_WRITE, static_cast<uint8_t>(B(7) | B(6)), B(7)},
++    {0x1045, PC_WRITE, B(4), B(4)},
++    {0x0010, PC_WRITE, B(2), B(2)},
++    {0x1064, PC_WRITE, B(1), B(1)},
++    {0, PC_END, 0, 0},
++};
++
++const PwrCfg kPwrOff8822cPcie[] = {
++    /* --- active -> card-emulation --- */
++    {0x0093, PC_WRITE, B(3), 0},
++    {0x001F, PC_WRITE, 0xFF, 0},
++    {0x00EF, PC_WRITE, 0xFF, 0},
++    {0x1045, PC_WRITE, B(4), 0},
++    {0x0049, PC_WRITE, B(1), 0},
++    {0x0006, PC_WRITE, B(0), B(0)},
++    {0x0002, PC_WRITE, B(1), 0},
++    {0x0005, PC_WRITE, B(1), B(1)},
++    {0x0005, PC_POLL, B(1), 0},
++    /* --- card-emulation -> card-disable --- */
++    {0x0067, PC_WRITE, B(5), 0},
++    {0x0081, PC_WRITE, static_cast<uint8_t>(B(7) | B(6)), 0},
++    {0x0090, PC_WRITE, B(1), 0},
++    {0x0092, PC_WRITE, 0xFF, 0x20},
++    {0x0093, PC_WRITE, 0xFF, 0x04},
++    {0x0005, PC_WRITE, B(2), B(2)},
++    {0, PC_END, 0, 0},
++};
++#endif /* DEVOURER_HAVE_PCIE */
+ } /* namespace */
+ 
+-void HalJaguar3::power_off() {
+-  for (const PwrCfg *p = kPwrOff8822cUsb; p->cmd != PC_END; ++p) {
++/* One power sequence. A timed-out poll is retried once on PCIe after toggling
++ * BIT_PFM_WOWL in REG_SYS_PW_CTRL (0x04[3]) set->clear, rtw88's
++ * rtw_pwr_cmd_polling quirk for the PCIe parts. */
++bool HalJaguar3::run_pwr_seq(const void *table, uint32_t poll_max) {
++  auto poll_once = [&](const PwrCfg *p) {
++    uint32_t cnt = poll_max;
++    while ((_device.rtw_read8(p->off) & p->msk) != (p->val & p->msk)) {
++      if (--cnt == 0)
++        return false;
++      devourer::precise_delay_us(10);
++    }
++    return true;
++  };
++  bool ok_all = true;
++  for (const PwrCfg *p = static_cast<const PwrCfg *>(table); p->cmd != PC_END;
++       ++p) {
+     if (p->cmd == PC_WRITE) {
+       uint8_t v = _device.rtw_read8(p->off);
+       v = static_cast<uint8_t>((v & ~p->msk) | (p->val & p->msk));
+       _device.rtw_write8(p->off, v);
+-    } else { /* PC_POLL — best-effort, don't wedge a cold chip */
+-      uint32_t cnt = 2000;
+-      while ((_device.rtw_read8(p->off) & p->msk) != (p->val & p->msk)) {
+-        if (--cnt == 0)
+-          break;
+-        std::this_thread::sleep_for(std::chrono::microseconds(10));
+-      }
++      continue;
++    }
++    bool ok = poll_once(p);
++    if (!ok && !_device.is_usb()) {
++      const uint8_t v = _device.rtw_read8(0x0004);
++      _device.rtw_write8(0x0004, static_cast<uint8_t>(v | B(3)));
++      _device.rtw_write8(0x0004, static_cast<uint8_t>(v & ~B(3)));
++      ok = poll_once(p);
++    }
++    if (!ok) {
++      _logger->warn("Jaguar3: power-seq poll 0x{:04x} &0x{:02x} != 0x{:02x} "
++                    "(read 0x{:02x})",
++                    p->off, p->msk, p->val, _device.rtw_read8(p->off));
++      ok_all = false;
+     }
+   }
++  return ok_all;
++}
++
++void HalJaguar3::power_off() {
++  const void *seq = kPwrOff8822cUsb;
++#if defined(DEVOURER_HAVE_PCIE)
++  if (!_device.is_usb())
++    seq = kPwrOff8822cPcie;
++#endif
++  /* Polls are best-effort here: don't wedge a cold chip. */
++  run_pwr_seq(seq, 2000);
+   _logger->info("Jaguar3: power-off (card-disable) sequence applied");
+ }
+ 
+ void HalJaguar3::power_on() {
+   /* Reset the MAC from any prior state (e.g. kernel-left active) first. */
+   power_off();
+-  for (const PwrCfg *p = kPwrOn8822cUsb; p->cmd != PC_END; ++p) {
+-    if (p->cmd == PC_WRITE) {
+-      uint8_t v = _device.rtw_read8(p->off);
+-      v = static_cast<uint8_t>((v & ~p->msk) | (p->val & p->msk));
+-      _device.rtw_write8(p->off, v);
+-    } else { /* PC_POLL */
+-      uint32_t cnt = 5000;
+-      while ((_device.rtw_read8(p->off) & p->msk) != (p->val & p->msk)) {
+-        if (--cnt == 0)
+-          throw std::runtime_error(
+-              "Jaguar3: power-on poll timeout (chip not responding)");
+-        std::this_thread::sleep_for(std::chrono::microseconds(10));
+-      }
+-    }
+-  }
++  const void *seq = kPwrOn8822cUsb;
++#if defined(DEVOURER_HAVE_PCIE)
++  if (!_device.is_usb())
++    seq = kPwrOn8822cPcie;
++#endif
++  if (!run_pwr_seq(seq, 5000))
++    throw std::runtime_error(
++        "Jaguar3: power-on poll timeout (chip not responding)");
+   _logger->info("Jaguar3: power-on sequence complete (card active)");
+ }
+ 
+@@ -1023,8 +1112,8 @@ void HalJaguar3::apply_bb_rf_agc_tables(InitTimer *timer) {
+     return [this, base](uint32_t addr, uint32_t data) {
+       switch (addr) {
+       case 0xffe: _device.flush_writes(); std::this_thread::sleep_for(std::chrono::milliseconds(50)); return;
+-      case 0xfe:  _device.flush_writes(); std::this_thread::sleep_for(std::chrono::microseconds(100)); return;
+-      case 0xffff: _device.flush_writes(); std::this_thread::sleep_for(std::chrono::microseconds(1)); return;
++      case 0xfe:  _device.flush_writes(); devourer::precise_delay_us(100); return;
++      case 0xffff: _device.flush_writes(); devourer::precise_delay_us(1); return;
+       case 0x0:
+         /* RF reg 0x0 (mode register) can't be written through the direct
+          * window — it silently no-ops (hardware-observed on the 8822e). The
+@@ -1100,7 +1189,7 @@ void HalJaguar3::send_h2c_raw(uint32_t msg, uint32_t msg_ext) {
+   for (int i = 0; i < 30; ++i) { /* ~3 ms, mirrors the kernel's 100us*30 poll */
+     if (((_device.rtw_read<uint8_t>(0x1cc) >> box) & 0x1) == 0)
+       break;
+-    std::this_thread::sleep_for(std::chrono::microseconds(100));
++    devourer::precise_delay_us(100);
+   }
+   _device.rtw_write<uint32_t>(box_ex_reg, msg_ext);
+   _device.rtw_write<uint32_t>(box_reg, msg);
+diff --git a/src/jaguar3/HalJaguar3.h b/src/jaguar3/HalJaguar3.h
+index 637aa9a..62b44b2 100644
+--- a/src/jaguar3/HalJaguar3.h
++++ b/src/jaguar3/HalJaguar3.h
+@@ -98,6 +98,8 @@ public:
+ 
+ private:
+   void power_off();           /* card-disable PWR_SEQ — reset from active state */
++  /* Runs one PwrCfg table (HalJaguar3.cpp); false when a poll timed out. */
++  bool run_pwr_seq(const void *table, uint32_t poll_max);
+   void power_on();            /* card-enable PWR_SEQ */
+   void init_rfk();            /* RF-calibration init (0x1B00 cal_init block) */
+   void apply_bb_rf_agc_tables(::InitTimer *timer = nullptr); /* phydm BB/AGC/RF tables via PhyTableLoader; stage checkpoints when given */
+diff --git a/src/jaguar3/HalmacJaguar3Fw.cpp b/src/jaguar3/HalmacJaguar3Fw.cpp
+index 14534a6..1725069 100644
+--- a/src/jaguar3/HalmacJaguar3Fw.cpp
++++ b/src/jaguar3/HalmacJaguar3Fw.cpp
+@@ -1,4 +1,5 @@
+ #include "HalmacJaguar3Fw.h"
++#include "PreciseDelay.h"
+ 
+ #include <array>
+ #include <chrono>
+@@ -28,7 +29,7 @@ uint32_t le32(const uint8_t *p) {
+          (static_cast<uint32_t>(p[3]) << 24);
+ }
+ void delay_us(uint32_t us) {
+-  std::this_thread::sleep_for(std::chrono::microseconds(us));
++  devourer::precise_delay_us(us);
+ }
+ } /* namespace */
+ 
+diff --git a/src/jaguar3/HalmacJaguar3MacInit.cpp b/src/jaguar3/HalmacJaguar3MacInit.cpp
+index 327819c..ad72ca7 100644
+--- a/src/jaguar3/HalmacJaguar3MacInit.cpp
++++ b/src/jaguar3/HalmacJaguar3MacInit.cpp
+@@ -398,10 +398,16 @@ void HalmacJaguar3MacInit::enable_bb_rf(bool enable) {
+ void HalmacJaguar3MacInit::pre_init_system_cfg() {
+   _device.rtw_write8(REG_RSV_CTRL, 0);
+ 
+-  /* USB: REG_SYS_CFG2+3 == 0x20 workaround */
+-  if (_device.rtw_read8(REG_SYS_CFG2 + 3) == 0x20)
++  /* USB: REG_SYS_CFG2+3 == 0x20 workaround (0xFExx is USB-page register
++   * space, undefined over PCIe MMIO, hence the gate). */
++  if (_device.is_usb() && _device.rtw_read8(REG_SYS_CFG2 + 3) == 0x20)
+     _device.rtw_write8(0xFE5B, _device.rtw_read8(0xFE5B) | (1u << 4));
+ 
++  /* PCIe: rtw_mac_pre_system_cfg sets REG_HCI_OPT_CTRL BIT_USB_SUS_DIS
++   * (0x74[8]) on PCIe. */
++  if (!_device.is_usb())
++    _device.rtw_write32(0x0074, _device.rtw_read32(0x0074) | (1u << 8));
++
+   /* pinmux */
+   uint32_t v = _device.rtw_read32(REG_PAD_CTRL1) & ~((1u << 28) | (1u << 29));
+   v |= (1u << 28) | (1u << 29);
+@@ -519,6 +525,12 @@ bool HalmacJaguar3MacInit::init_trx_cfg() {
+    * 2-bit fields: VOQ<<4 VIQ<<6 BEQ<<8 BKQ<<10 MGQ<<12 HIQ<<14. */
+   uint16_t pqmap = (3u << 14) | (3u << 12) | (1u << 10) | (1u << 8) |
+                    (2u << 6) | (2u << 4); /* = 0xF5A0 */
++  /* PCIe (rtw88 rqpn_table_8822c[1]): VO/VI->NQ, BE/BK->LQ, MG->EXQ(0),
++   * HI->HQ - management rides the extra queue the PCIe page table gives 64
++   * pages, instead of sharing HQ with the beacon. */
++  if (!_device.is_usb())
++    pqmap = (3u << 14) | (0u << 12) | (1u << 10) | (1u << 8) | (2u << 6) |
++            (2u << 4);
+   _device.rtw_write16(REG_TXDMA_PQ_MAP, pqmap);
+ 
+   uint8_t en_fwff = _device.rtw_read8(REG_WMAC_FWPKT_CR) & BIT_FWEN;
+@@ -559,13 +571,16 @@ bool HalmacJaguar3MacInit::priority_queue_cfg() {
+   cur -= RSVD_PG_H2CQ_NUM;
+   const uint16_t rsvd_h2cq_addr = cur; /* 1986 */
+ 
+-  const uint16_t pub_pg =
+-      acq_pg_num - PG_HQ - PG_NQ - PG_LQ - PG_EXQ - PG_GAP; /* 1745 */
++  /* PCIe page table (rtw88 page_table_8822c[1]) gives the extra queue 64
++   * pages; the USB 3-bulkout table gives it none. */
++  const uint16_t pg_exq = _device.is_usb() ? PG_EXQ : 64;
++  const uint16_t pub_pg = static_cast<uint16_t>(
++      acq_pg_num - PG_HQ - PG_NQ - PG_LQ - pg_exq - PG_GAP); /* 1745 USB */
+ 
+   _device.rtw_write16(REG_FIFOPAGE_INFO_1, PG_HQ);
+   _device.rtw_write16(REG_FIFOPAGE_INFO_2, PG_LQ);
+   _device.rtw_write16(REG_FIFOPAGE_INFO_3, PG_NQ);
+-  _device.rtw_write16(REG_FIFOPAGE_INFO_4, PG_EXQ);
++  _device.rtw_write16(REG_FIFOPAGE_INFO_4, pg_exq);
+   _device.rtw_write16(REG_FIFOPAGE_INFO_5, pub_pg);
+   _device.rtw_write32(REG_RQPN_CTRL_2,
+                       _device.rtw_read32(REG_RQPN_CTRL_2) | (1u << 31));
+@@ -581,14 +596,17 @@ bool HalmacJaguar3MacInit::priority_queue_cfg() {
+   _device.rtw_write32(REG_RXFF_BNDY,
+                       RX_FIFO_SIZE_8822C - C2H_PKT_BUF - 1); /* 0x5EFF */
+ 
+-  /* USB: block descriptor number + TXDMA offset check */
+-  uint8_t v8 = _device.rtw_read8(REG_AUTO_LLT_V1);
+-  v8 &= ~(0xf << 4);
+-  v8 |= (BLK_DESC_NUM << 4);
+-  _device.rtw_write8(REG_AUTO_LLT_V1, v8);
+-  _device.rtw_write8(REG_AUTO_LLT_V1 + 3, BLK_DESC_NUM);
+-  _device.rtw_write8(REG_TXDMA_OFFSET_CHK + 1,
+-                     _device.rtw_read8(REG_TXDMA_OFFSET_CHK + 1) | (1u << 1));
++  /* USB: block descriptor number + TXDMA offset check (rtw88 does these
++   * for USB only) */
++  if (_device.is_usb()) {
++    uint8_t v8 = _device.rtw_read8(REG_AUTO_LLT_V1);
++    v8 &= ~(0xf << 4);
++    v8 |= (BLK_DESC_NUM << 4);
++    _device.rtw_write8(REG_AUTO_LLT_V1, v8);
++    _device.rtw_write8(REG_AUTO_LLT_V1 + 3, BLK_DESC_NUM);
++    _device.rtw_write8(REG_TXDMA_OFFSET_CHK + 1,
++                       _device.rtw_read8(REG_TXDMA_OFFSET_CHK + 1) | (1u << 1));
++  }
+ 
+   /* auto-init LLT, poll for completion */
+   _device.rtw_write8(REG_AUTO_LLT_V1,
+diff --git a/src/jaguar3/Halrf8822c.cpp b/src/jaguar3/Halrf8822c.cpp
+index d4409e4..cdd6e1e 100644
+--- a/src/jaguar3/Halrf8822c.cpp
++++ b/src/jaguar3/Halrf8822c.cpp
+@@ -1,4 +1,5 @@
+ #include "Halrf8822c.h"
++#include "PreciseDelay.h"
+ 
+ #include <chrono>
+ #include <memory>
+@@ -179,11 +180,11 @@ void Halrf8822c::delay_us(uint32_t us) {
+    * pipelined queue first (free when it is empty; bounded by the queue
+    * depth when not). The µs sites include 2 ms and 10 ms waits. */
+   _device.flush_writes();
+-  std::this_thread::sleep_for(std::chrono::microseconds(us));
++  devourer::precise_delay_us(us);
+ }
+ void Halrf8822c::delay_ms(uint32_t ms) {
+   _device.flush_writes(); /* the settle time must follow the writes */
+-  std::this_thread::sleep_for(std::chrono::milliseconds(ms));
++  devourer::precise_delay_us(ms * 1000);
+ }
+ 
+ /* _iqk_btc_wait_indirect_reg_ready_8822c: poll 0x1703[5] before 0x1700 access. */
+diff --git a/src/jaguar3/Halrf8822e.cpp b/src/jaguar3/Halrf8822e.cpp
+index 4191ec0..17fda0f 100644
+--- a/src/jaguar3/Halrf8822e.cpp
++++ b/src/jaguar3/Halrf8822e.cpp
+@@ -1,4 +1,5 @@
+ #include "Halrf8822e.h"
++#include "PreciseDelay.h"
+ #include <cstdlib>
+ 
+ #include <chrono>
+@@ -88,11 +89,11 @@ void Halrf8822e::delay_us(uint32_t us) {
+    * pipelined queue first (free when it is empty; bounded by the queue
+    * depth when not). The µs sites include 2 ms and 10 ms waits. */
+   _device.flush_writes();
+-  std::this_thread::sleep_for(std::chrono::microseconds(us));
++  devourer::precise_delay_us(us);
+ }
+ void Halrf8822e::delay_ms(uint32_t ms) {
+   _device.flush_writes(); /* the settle time must follow the writes */
+-  std::this_thread::sleep_for(std::chrono::milliseconds(ms));
++  devourer::precise_delay_us(ms * 1000);
+ }
+ 
+ /* halrf_wdack_8822e: every DACK BB write is issued twice (AFEDIG write race). */
+diff --git a/src/jaguar3/RtlJaguar3Device.cpp b/src/jaguar3/RtlJaguar3Device.cpp
+index a6372ba..ddf9ef7 100644
+--- a/src/jaguar3/RtlJaguar3Device.cpp
++++ b/src/jaguar3/RtlJaguar3Device.cpp
+@@ -523,7 +523,11 @@ void RtlJaguar3Device::coex_runtime_loop() {
+   auto next_tick = std::chrono::steady_clock::now();
+   const auto period = std::chrono::seconds(2);
+   while (!_coex_stop && !g_devourer_should_stop) {
+-    if (!_rx_loop_active.load()) {
++    if (!_rx_loop_active.load() && !_device.is_usb()) {
++      /* PCIe has no single-shot read (rx_raw is -1 at once): C2H arrives on
++       * the RX ring, which only StartRxLoop reaps. Keep the pacing. */
++      std::this_thread::sleep_for(std::chrono::milliseconds(200));
++    } else if (!_rx_loop_active.load()) {
+       /* Drain bulk-IN (empties the FW C2H buffer). 200 ms timeout bounds
+        * shutdown latency when the pipe is idle. */
+       int n =

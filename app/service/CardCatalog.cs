@@ -140,6 +140,12 @@ public static class CardCatalog
         new AdapterProfile("10EC", "B85B", "Realtek", "RTL8852BE", ChipKind.Rtl8852,
             new AdapterCapabilities(false, false, false, false, 0x10000),
             ProxyInf, ProxyService, ProxyProvider, ["Realtek"], Active: true),
+        // Realtek RTL8822CE (Wi-Fi 5): experimental, the same daemon on devourer's
+        // Jaguar3 HAL over the 88xx PCIe rings (scripts/patches/devourer-rtl8822ce.patch);
+        // on demand, 64 KiB BAR2.
+        new AdapterProfile("10EC", "C822", "Realtek", "RTL8822CE (experimental)", ChipKind.Rtl8852,
+            new AdapterCapabilities(false, false, false, false, 0x10000),
+            ProxyInf, ProxyService, ProxyProvider, ["Realtek"], Active: true),
         // Built-in Realtek RTL8922AE (rtw89radio/, nekodrop-radio-rtw89.exe):
         // AWDL monitor and inject only (on-demand), 1 MiB BAR0.
         new AdapterProfile("10EC", "8922", "Realtek", "RTL8922AE", ChipKind.Rtw89, Rtw89Caps,
@@ -361,11 +367,11 @@ public static class CardCatalog
               RadioBackends.Chip(ChipKind.Mt7925).ChannelFor(149, "JP") == 149 && RadioBackends.Chip(ChipKind.Mt7902).ChannelFor(6, "TW") == 6,
               "chip start channels");
 
-        // The Intel IDs checked below, plus the Ma AX211 (7E40), BE200, RTL8852CE, RTL8852BE (B852/B85B),
-        // RTL8922AE, MT7902, MT7925 and its RZ717 ID (#195), four MT7922/MT7921 IDs and three MT7927 IDs: 33 active profiles.
+        // The Intel IDs checked below, plus the Ma AX211 (7E40), BE200, RTL8852CE, RTL8852BE (B852/B85B), RTL8822CE,
+        // RTL8922AE, MT7902, MT7925 and its RZ717 ID (#195), four MT7922/MT7921 IDs and three MT7927 IDs: 34 active profiles.
         string[] intel = ["43F0", "A0F0", "02F0", "06F0", "34F0", "3DF0", "4DF0",
                           "2723", "2725", "7A70", "7AF0", "51F0", "51F1", "54F0", "7F70", "7740", "A840", "7E40"];
-        Check(ActiveProfiles.Count == intel.Length + 15, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 15}");
+        Check(ActiveProfiles.Count == intel.Length + 16, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 16}");
         Check(AllProfiles.Count == ActiveProfiles.Count, $"{AllProfiles.Count} total profiles, expected {ActiveProfiles.Count}");
         foreach (var dev in intel)
         {
@@ -445,6 +451,18 @@ public static class CardCatalog
         }
         Check(ManualProfile(@"PCI\VEN_10EC&DEV_B852", "rtl8852be") is { Chip: ChipKind.Rtl8852, RadioFamily: null },
               "manual rtl8852be profile");
+        // Realtek RTL8822CE: experimental, the RTL8852 daemon (Jaguar3 over PCIe), on demand only.
+        const string rtl22 = @"PCI\VEN_10EC&DEV_C822&SUBSYS_1E251058&REV_00\4&1";
+        if (MatchActive(rtl22) is not { } r22) fail.Add("10EC:C822 is not active");
+        else
+        {
+            Check(Classify(rtl22) == r22, "10EC:C822 Classify and MatchActive disagree");
+            Check(r22.HardwareId == @"PCI\VEN_10EC&DEV_C822" && r22.VendorName == "Realtek" &&
+                  r22.FamilyName == "RTL8822CE (experimental)" && r22.Chip == ChipKind.Rtl8852, "10EC:C822 ID/vendor/family/backend");
+            Check(!r22.Capabilities.SupportsConcurrentWifi && !r22.Capabilities.SupportsKernelDriver &&
+                  r22.Capabilities.MinBarBytes == 0x10000, "10EC:C822 capabilities");
+            Check(EffectiveMode(NetMode.Concurrent, r22.Capabilities) == NetMode.OnDemand, "10EC:C822 Concurrent not forced to OnDemand");
+        }
 
         // Radio launch planning for Intel (Iwx) and Realtek (Devourer).
         static bool SameLaunch(RadioLaunch got, string exe, params string[] args) =>

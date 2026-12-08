@@ -21,6 +21,9 @@ if (-not (Test-Path (Join-Path $devourerSrc 'CMakeLists.txt'))) {
 # nekodrop's change to the radio: it reports the phone's 5 GHz AWDL channel (#32).
 & python -I "$PSScriptRoot\patch-radio-rtl.py" $winawdl
 if ($LASTEXITCODE -ne 0) { throw 'RTL radio patch failed' }
+# The RTL8822CE: devourer's Jaguar3 HAL over the 88xx PCIe rings on Windows.
+& python -I "$PSScriptRoot\patch-radio-rtl8822ce.py" $winawdl
+if ($LASTEXITCODE -ne 0) { throw 'RTL8822CE radio patch failed' }
 
 $vcpkgCandidates = New-Object System.Collections.Generic.List[string]
 foreach ($c in $env:VCPKG_ROOT, $env:VCPKG_INSTALLATION_ROOT, 'C:\vcpkg') {
