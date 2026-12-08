@@ -13,6 +13,8 @@ constexpr unsigned kReplayMgmt = 16;
 
 uint16_t seq_of(const uint8_t *f) { return static_cast<uint16_t>((f[22] | f[23] << 8) >> 4); }
 
+constexpr unsigned kEapolLogMax = 24; /* per join */
+
 /* Legacy rates as devourer spells them, by TxRate::mbps_x2. */
 const char *legacy_spec(unsigned x2, bool band24) {
   switch (x2) {
@@ -47,6 +49,7 @@ bool RtlStation::sta_join(const StaParams &p) {
   _last_rx_seq[0] = _last_rx_seq[1] = -1;
   _held.clear();
   _ready.clear();
+  _eapol_logged = 0;
   if (!_card.arm_station(p.addr, p.bssid)) {
     /* The join still works without it, slowly: the AP repeats every frame
      * it does not hear acknowledged. */
@@ -100,6 +103,7 @@ int RtlStation::sta_transmit(const uint8_t *frame, size_t len, const TxRate &rat
   const bool qos_data = f[0] == 0x88 && len >= 26;
   number(f, qos_data);
   const char *r = rate.kind == TxRate::Legacy ? legacy_spec(rate.mbps_x2, _params.channel <= 14) : data_rate();
+  if (!encrypt) note_eapol(f.data(), f.size(), true, _here ? "sent" : "held for the card");
   if (encrypt) {
     if (!_ptk.valid()) return -1;
     std::vector<uint8_t> sealed;
@@ -186,6 +190,7 @@ void RtlStation::receive(const uint8_t *f, size_t len, int8_t dbm, uint8_t chann
   r.dbm = dbm;
   r.channel = channel;
   if (!(f[1] & 0x40)) {
+    if (data) note_eapol(f, len, false, (f[1] & 0x08) ? "retry" : "first copy");
     r.frame.assign(f, f + len);
     _ready.push_back(std::move(r));
     return;
@@ -220,6 +225,25 @@ void RtlStation::receive(const uint8_t *f, size_t len, int8_t dbm, uint8_t chann
   _stats.rx_opened++;
   r.opened = true;
   _ready.push_back(std::move(r));
+}
+
+void RtlStation::note_eapol(const uint8_t *f, size_t len, bool out, const char *how) {
+  if (_eapol_logged >= kEapolLogMax || len < 24 || ((f[0] >> 2) & 3) != 2) return;
+  const size_t h = ccmp::header_len(f, len);
+  static const uint8_t kLlcEapol[8] = {0xaa, 0xaa, 0x03, 0, 0, 0, 0x88, 0x8e};
+  if (!h || len < h + 8 + 17 || std::memcmp(f + h, kLlcEapol, 8) != 0) return;
+  const uint8_t *e = f + h + 8;
+  if (e[1] != 3) return; /* EAPOL-Key only */
+  const unsigned info = static_cast<unsigned>(e[5] << 8 | e[6]);
+  const bool ack = info & 0x0080, mic = info & 0x0100, secure = info & 0x0200;
+  const unsigned msg = ack ? (mic ? 3 : 1) : (secure ? 4 : 2);
+  unsigned long long replay = 0;
+  for (int i = 0; i < 8; i++) replay = replay << 8 | e[9 + i];
+  _eapol_logged++;
+  char b[160];
+  std::snprintf(b, sizeof(b), "station: EAPOL %u/4 %s the access point (replay %llu, seq %u, %zu bytes, %s)", msg,
+                out ? "to" : "from", replay, seq_of(f), len, how);
+  _log(b);
 }
 
 bool RtlStation::take(RxFrame &out) {

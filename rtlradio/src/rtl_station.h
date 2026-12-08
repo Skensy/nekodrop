@@ -104,6 +104,10 @@ private:
   bool send_now(const std::vector<uint8_t> &f, const char *rate);
   void flush();
   void number(std::vector<uint8_t> &f, bool qos);
+  /* Logs a 4-way handshake message going `out` or coming in (the first
+   * few per join): which of the four, its replay counter, and whether it
+   * went out at once or waited for the card. */
+  void note_eapol(const uint8_t *f, size_t len, bool out, const char *how);
 
   Card &_card;
   Logger _log;
@@ -119,6 +123,7 @@ private:
   std::deque<Rx> _ready;
   std::vector<uint8_t> _out; /* the frame take() last handed out */
   Stats _stats;
+  unsigned _eapol_logged = 0;
 };
 
 } // namespace rtlsta

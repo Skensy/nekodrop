@@ -98,6 +98,25 @@ void test_station() {
   check(card.sent.size() == 1 && (card.sent[0].frame[22] >> 4 | card.sent[0].frame[23] << 4) == 1,
         "numbered from 1");
 
+  /* The handshake's message 2 is logged on its way out. */
+  {
+    std::vector<uint8_t> m2(24, 0);
+    m2[0] = 0x08;
+    m2[1] = 0x01; /* to DS */
+    std::memcpy(&m2[4], kAp, 6);
+    std::memcpy(&m2[10], kUs, 6);
+    std::memcpy(&m2[16], kAp, 6);
+    const uint8_t head[] = {0xaa, 0xaa, 0x03, 0, 0, 0, 0x88, 0x8e, /* LLC/SNAP, EAPOL */
+                            2, 3, 0, 95, 2, 0x01, 0x0a, 0, 16, 0, 0, 0, 0, 0, 0, 0, 1};
+    m2.insert(m2.end(), head, head + sizeof(head));
+    m2.resize(m2.size() + 80, 0);
+    log.clear();
+    check(st.sta_transmit(m2.data(), m2.size(), TxRate{}, false) == 0, "message 2 sent");
+    bool seen = false;
+    for (const auto &l : log) seen |= l.find("EAPOL 2/4 to the access point (replay 1,") != std::string::npos;
+    check(seen, "message 2 logged");
+  }
+
   /* Keys, then a protected data frame out. */
   check(st.sta_set_key(false, 0, kTk), "pairwise key");
   check(st.sta_associated(1, 1) && st.associated(), "associated");

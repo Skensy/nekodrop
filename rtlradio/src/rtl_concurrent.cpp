@@ -81,6 +81,8 @@ constexpr uint8_t kAwdlBssid[6] = {0x00, 0x25, 0x00, 0xff, 0x94, 0x73};
 
 /* Entries for the router while AirDrop moves no data: Wi-Fi keeps 12 of the
  * 16, as on the MT7902 (mtradio's kNoPeerAway). */
+/* The longest a service scan waits for the station's join (start_scan). */
+constexpr auto kScanHoldMax = std::chrono::seconds(20);
 constexpr uint8_t kIdleAway[16] = {0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
 
 /* Our AWDL schedule's clock, from the sync TLV (4) of the frames awdld sends:
@@ -223,6 +225,12 @@ struct Concurrent::Impl {
   std::unique_ptr<WifiStation> sta;
   WifiStation::State published = WifiStation::State::Idle;
   Clock::time_point running_since{};
+  /* A scan the service asked for while the station joins (or has just
+   * joined): it would take the card off the AP's channel for seconds and lose
+   * the join's frames, so it waits (at most kScanHoldMax). */
+  bool scan_held = false;
+  std::vector<uint8_t> scan_held_ssid;
+  Clock::time_point scan_held_at{};
   /* What the receive thread checks a frame against. */
   SharedMac ap, own;
   uint8_t probe_addr[6] = {};
@@ -538,8 +546,22 @@ struct Concurrent::Impl {
     move_to(want, want_w);
   }
 
+  bool scan_would_break_join() const {
+    return joining() || (running() && Clock::now() - running_since < std::chrono::seconds(5));
+  }
+
   void start_scan(const std::vector<uint8_t> &ssid) {
     if (scan.active) return;
+    if (scan_would_break_join()) {
+      if (!scan_held) {
+        scan_held = true;
+        scan_held_at = Clock::now();
+        say("station: Wi-Fi scan held until the join ends");
+      }
+      scan_held_ssid = ssid;
+      return;
+    }
+    scan_held = false;
     scan = Scan{};
     scan.active = true;
     scan.ssid = ssid;
@@ -689,6 +711,19 @@ struct Concurrent::Impl {
         }
       }
       batch.clear();
+      if (scan_held && (!scan_would_break_join() || Clock::now() - scan_held_at > kScanHoldMax)) {
+        scan_held = false;
+        const std::vector<uint8_t> ssid = std::move(scan_held_ssid);
+        scan_held_ssid.clear();
+        if (!scan.active) {
+          scan = Scan{};
+          scan.active = true;
+          scan.ssid = ssid;
+          scan.started = Clock::now();
+          scan.channels = scan_channels();
+          say("event: scan-started");
+        }
+      }
       if (sta) station_tick();
       schedule();
       if (sta && Clock::now() - last_report > std::chrono::seconds(30)) {
