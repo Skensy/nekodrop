@@ -17,6 +17,10 @@
   <a href="../../../../releases/latest">Download</a> · <a href="../ARCHITECTURE.md">Architecture</a> · <a href="../COMPATIBILITY.md">Card compatibility</a> · <a href="#adapt-your-wi-fi-card">Adapt your Wi-Fi card</a> · <a href="../SPONSOR.md">Hardware Subsidy</a> · <a href="../../CHANGELOG.md">Changelog</a>
 </p>
 
+> [!NOTE]
+> **About this fork:** [Skensy/nekodrop](https://github.com/Skensy/nekodrop) is an unofficial fork of [zheznanohana/nekodrop](https://github.com/zheznanohana/nekodrop) that adds experimental support for the **Realtek RTL8822CE** (`10EC:C822`, a common Wi-Fi 5 laptop card): two-way AirDrop works on real hardware in On-Demand mode, and 5 GHz Concurrent Wi-Fi is experimental. Download the installer from this fork's [Releases](../../../../releases/latest); details in [docs/RTL8822CE.md](../RTL8822CE.md). This fork is not affiliated with the upstream author; please report issues here.
+
+
 <p align="center">
   <a href="#community"><img alt="QQ Group 1137780084" src="https://img.shields.io/badge/QQ%20Group-1137780084-12b7f5?logo=qq&logoColor=white"></a>
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078d4">
@@ -105,6 +109,7 @@ Uses your laptop or desktop's built-in PCIe / CNVi Wi-Fi card — no external US
 | **Realtek** | `devourer` | RTL8852CE | On demand | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
 | **Realtek** | `rtw89radio` | [RTL8922AE (`10EC:8922`, Wi-Fi 7)](../RTL8922AE.md) | On demand only | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>Measured 22–33 MB/s</sub> |
 | **Realtek** | `devourer` | RTL8852BE (`10EC:B852` / `B85B`) | On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>One PC tested, 32–40 MB/s both ways</sub> |
+| **Realtek** | `devourer` | [RTL8822CE (`10EC:C822`, Wi-Fi 5)](../RTL8822CE.md) (this fork) | On demand / 5 GHz Concurrent (experimental) | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Two-way AirDrop on one PC; speed not measured</sub> |
 | Other | — | Qualcomm, Broadcom, Intel BE211, legacy Intel 9260 / 9560 (8th–9th gen), USB adapters | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
 
 > **Promotion & demotion:** Any card advances tiers (Bronze → Silver → Gold → Platinum → Diamond) once verified with real-hardware diagnostic reports and throughput measurements meeting that tier's criteria; cards with serious unmaintained regressions may be demoted.

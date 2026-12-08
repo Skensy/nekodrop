@@ -150,7 +150,9 @@ channel access. The station now takes the session (`cfg.block_ack = true`
 in `rtl_concurrent.cpp`, whatever `sta.conf`'s Intel-only `ba` line says):
 - **The MAC** answers the A-MPDUs addressed to port 1, as rtw88's does: it
   sets nothing per session.
-- **WifiStation's `RxBaReorder`** puts the MPDUs back in sequence order.
+- **RtlStation's reorder** (`rtlradio/src/rtl_rx_ba.h`) puts the opened
+  MPDUs back in sequence order. It was WifiStation's `RxBaReorder` until the
+  Intel station moved to its firmware's reorder (upstream 8cb5c9f).
 - **RtlStation's replay check** opens a TID's CCMP packet numbers out of
   order, each once, within 128 of the highest (`PnWindow`, the RFC 4303
   window), while that TID has a session. Without one it stays strict.
