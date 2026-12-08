@@ -81,7 +81,9 @@ private:
 class RtlStation final : public StaDevice {
 public:
   using Logger = std::function<void(const std::string &)>;
-  RtlStation(Card &card, Logger log) : _card(card), _log(std::move(log)) {}
+  RtlStation(Card &card, Logger log) : _card(card), _log(std::move(log)) {
+    for (auto &s : _last_rx_seq) s = -1;
+  }
 
   /* ---- StaDevice ---- */
   bool sta_join(const StaParams &p) override;
@@ -174,7 +176,11 @@ private:
   uint64_t _rx_group_pn[4] = {};
   uint16_t _rx_ba = 0; /* TIDs with a receive Block Ack session */
   uint16_t _tx_seq = 0, _qos_seq = 0;
-  int32_t _last_rx_seq[2] = {-1, -1}; /* management, data */
+  /* The last sequence control (number and fragment) heard, for repeats: per
+   * TID for QoS data, then management (kRepeatMgmt) and other data
+   * (kRepeatData), as 802.11 keeps them. */
+  static constexpr unsigned kRepeatMgmt = 16, kRepeatData = 17;
+  int32_t _last_rx_seq[18];
   std::deque<Held> _held;
   std::deque<Rx> _ready;
   std::vector<uint8_t> _out; /* the frame take() last handed out */

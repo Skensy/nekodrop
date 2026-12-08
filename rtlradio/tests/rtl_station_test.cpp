@@ -211,6 +211,37 @@ void test_station() {
     check(st.sta_remove_rx_ba(0) && !st.rx_ba(0), "session closed");
   }
 
+  /* Repeats are told per TID: the AP numbers each TID apart, so a retry
+   * on another TID with the same number is a new frame. */
+  {
+    const auto qos = [](uint8_t tid, uint16_t seq, uint8_t frag, bool retry) {
+      std::vector<uint8_t> f(26, 0);
+      f[0] = 0x88; /* QoS data */
+      f[1] = static_cast<uint8_t>(0x02 | (retry ? 0x08 : 0)); /* from DS */
+      std::memcpy(&f[4], kUs, 6);
+      std::memcpy(&f[10], kAp, 6);
+      std::memcpy(&f[16], kAp, 6);
+      f[22] = static_cast<uint8_t>(seq << 4 | frag);
+      f[23] = static_cast<uint8_t>(seq >> 4);
+      f[24] = tid;
+      const uint8_t llc[8] = {0xaa, 0xaa, 0x03, 0, 0, 0, 0x08, 0x00};
+      f.insert(f.end(), llc, llc + 8);
+      return f;
+    };
+    const uint64_t repeats = st.stats().rx_repeat;
+    const auto t1 = qos(1, 40, 0, false), t2 = qos(2, 40, 0, true), t2b = qos(2, 40, 0, true);
+    const auto f0 = qos(1, 41, 0, false), f1 = qos(1, 41, 1, true);
+    st.receive(t1.data(), t1.size(), -40, 36);
+    check(st.take(rx), "QoS data on TID 1");
+    st.receive(t2.data(), t2.size(), -40, 36);
+    check(st.take(rx) && st.stats().rx_repeat == repeats, "the same number on TID 2 is no repeat");
+    st.receive(t2b.data(), t2b.size(), -40, 36);
+    check(!st.take(rx) && st.stats().rx_repeat == repeats + 1, "TID 2's frame again is a repeat");
+    st.receive(f0.data(), f0.size(), -40, 36);
+    st.receive(f1.data(), f1.size(), -40, 36);
+    check(st.take(rx) && st.take(rx) && st.stats().rx_repeat == repeats + 1, "the next fragment is no repeat");
+  }
+
   /* A send that fails while held frames go out leaves them first in line:
    * a new frame waits behind them instead of overtaking them. */
   {
@@ -223,15 +254,15 @@ void test_station() {
       f[24] = mark;
       return f;
     };
-    const auto a = frame(1), b = frame(2), c = frame(3);
+    const auto h1 = frame(1), h2 = frame(2), h3 = frame(3);
     st.on_channel(false);
     card.sent.clear();
-    check(st.sta_transmit(a.data(), a.size(), six, false) == 0 && st.sta_transmit(b.data(), b.size(), six, false) == 0,
+    check(st.sta_transmit(h1.data(), h1.size(), six, false) == 0 && st.sta_transmit(h2.data(), h2.size(), six, false) == 0,
           "two frames held while away");
     card.fail_next = 1;
     st.on_channel(true);
     check(card.sent.empty(), "the first send fails: both still held");
-    check(st.sta_transmit(c.data(), c.size(), six, false) == 0, "a new frame on the channel");
+    check(st.sta_transmit(h3.data(), h3.size(), six, false) == 0, "a new frame on the channel");
     check(card.sent.size() == 3 && card.sent[0].frame[24] == 1 && card.sent[1].frame[24] == 2 &&
               card.sent[2].frame[24] == 3,
           "held frames go out before the new one");

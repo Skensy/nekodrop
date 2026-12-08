@@ -47,7 +47,7 @@ bool RtlStation::sta_join(const StaParams &p) {
   for (auto &w : _rx_pn) w.reset();
   std::memset(_rx_group_pn, 0, sizeof(_rx_group_pn));
   _rx_ba = 0;
-  _last_rx_seq[0] = _last_rx_seq[1] = -1;
+  for (auto &s : _last_rx_seq) s = -1;
   _held.clear();
   _ready.clear();
   _eapol_logged = 0;
@@ -196,8 +196,10 @@ void RtlStation::receive(const uint8_t *f, size_t len, int8_t dbm, uint8_t chann
   if (f[1] & 0x08) _stats.rx_retry++;
   /* Repeats: a lost acknowledgement brings the frame again with the retry bit. */
   if (!group) {
-    const int32_t seq = seq_of(f);
-    int32_t &last = _last_rx_seq[data ? 1 : 0];
+    /* Per TID: the AP numbers each TID apart, so another TID's frame with
+     * the same number is no repeat. */
+    const int32_t seq = f[22] | f[23] << 8;
+    int32_t &last = _last_rx_seq[!data ? kRepeatMgmt : qos ? tid : kRepeatData];
     if ((f[1] & 0x08) && seq == last) {
       _stats.rx_repeat++;
       return;
