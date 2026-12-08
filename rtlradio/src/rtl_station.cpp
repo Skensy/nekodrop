@@ -125,13 +125,17 @@ int RtlStation::sta_transmit(const uint8_t *frame, size_t len, const TxRate &rat
     if (!_ptk.seal(f.data(), f.size(), ++_tx_pn, 0, sealed)) return -1;
     f.swap(sealed);
   }
-  if (!_here) {
+  /* Behind frames still held (a send failed while flushing them): it waits
+   * its turn. Sent first, its higher packet number would make the AP drop
+   * the held ones as replays. */
+  if (!_here || !_held.empty()) {
     if (_held.size() >= kHeldMax) {
       _held.pop_front();
       _stats.tx_dropped++;
     }
     _held.push_back({std::move(f), r});
     _stats.tx_held++;
+    flush();
     return 0;
   }
   return send_now(f, r) ? 0 : -1;

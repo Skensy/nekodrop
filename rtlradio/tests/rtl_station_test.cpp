@@ -28,8 +28,13 @@ struct FakeCard final : rtlsta::Card {
   };
   std::vector<Sent> sent;
   bool armed = false, cleared = false;
+  unsigned fail_next = 0; /* sends to refuse before taking them again */
   uint8_t channel = 149, width = 80;
   bool send(const uint8_t *f, size_t len, rtlsta::Rate rate) override {
+    if (fail_next) {
+      fail_next--;
+      return false;
+    }
     sent.push_back({std::vector<uint8_t>(f, f + len), rate.spec});
     return true;
   }
@@ -204,6 +209,32 @@ void test_station() {
     st.receive(p13.data(), p13.size(), -40, 36);
     check(!st.take(rx) && st.stats().rx_replay == replays + 2, "the same late number again is a replay");
     check(st.sta_remove_rx_ba(0) && !st.rx_ba(0), "session closed");
+  }
+
+  /* A send that fails while held frames go out leaves them first in line:
+   * a new frame waits behind them instead of overtaking them. */
+  {
+    const auto frame = [](uint8_t mark) {
+      std::vector<uint8_t> f(26, 0);
+      f[0] = 0xd0; /* action */
+      std::memcpy(&f[4], kAp, 6);
+      std::memcpy(&f[10], kUs, 6);
+      std::memcpy(&f[16], kAp, 6);
+      f[24] = mark;
+      return f;
+    };
+    const auto a = frame(1), b = frame(2), c = frame(3);
+    st.on_channel(false);
+    card.sent.clear();
+    check(st.sta_transmit(a.data(), a.size(), six, false) == 0 && st.sta_transmit(b.data(), b.size(), six, false) == 0,
+          "two frames held while away");
+    card.fail_next = 1;
+    st.on_channel(true);
+    check(card.sent.empty(), "the first send fails: both still held");
+    check(st.sta_transmit(c.data(), c.size(), six, false) == 0, "a new frame on the channel");
+    check(card.sent.size() == 3 && card.sent[0].frame[24] == 1 && card.sent[1].frame[24] == 2 &&
+              card.sent[2].frame[24] == 3,
+          "held frames go out before the new one");
   }
 
   /* Power save around a move. */
