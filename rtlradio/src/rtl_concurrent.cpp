@@ -299,9 +299,10 @@ struct Concurrent::Impl {
     }
     /* The AP's receive Block Ack sessions are taken whatever sta.conf's ba
      * says (that line is the Intel data-plane option): the MAC answers the
-     * A-MPDUs, WifiStation reorders, RtlStation's replay window takes the
-     * retries. Without them the AP sent one frame per channel access. No TX
-     * aggregation: RtlStation is not sta_tx_agg_capable. */
+     * A-MPDUs, RtlStation's replay window takes the retries and its reorder
+     * (rtl_rx_ba.h) puts them back in order. Without them the AP sent one
+     * frame per channel access. No TX aggregation: RtlStation is not
+     * sta_tx_agg_capable. */
     cfg.block_ack = true;
     cfg.he = false;
     /* 20 MHz frames only: devourer tunes a wide block above the primary, not
@@ -639,7 +640,9 @@ struct Concurrent::Impl {
   }
 
   void station_tick() {
-    sta->tick(now_us());
+    const uint64_t now = now_us();
+    dev->tick(now);
+    sta->tick(now);
     RxFrame f{};
     while (dev->take(f)) sta->on_frame(f);
     if (sta->state() != published) {
@@ -677,13 +680,13 @@ struct Concurrent::Impl {
                static_cast<unsigned long long>(moves), static_cast<unsigned long long>(moves ? move_us / moves : 0),
                static_cast<unsigned long long>(move_us_max), static_cast<unsigned long long>(waited),
                static_cast<unsigned long long>(dropped)));
-    if (s.ba_sessions && sta)
+    if (s.ba_sessions && dev)
       say(format("station: Block Ack: %llu sessions, %llu frames opened late (A-MPDU retries), reorder %llu "
                  "duplicates, %llu timeouts, %llu resyncs",
                  static_cast<unsigned long long>(s.ba_sessions), static_cast<unsigned long long>(s.rx_late),
-                 static_cast<unsigned long long>(sta->rx_reorder_duplicates()),
-                 static_cast<unsigned long long>(sta->rx_reorder_timeouts()),
-                 static_cast<unsigned long long>(sta->rx_reorder_resyncs())));
+                 static_cast<unsigned long long>(dev->reorder_duplicates()),
+                 static_cast<unsigned long long>(dev->reorder_timeouts()),
+                 static_cast<unsigned long long>(dev->reorder_resyncs())));
   }
 
   void run() {

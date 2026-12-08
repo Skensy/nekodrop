@@ -240,6 +240,29 @@ void test_station() {
     st.receive(f0.data(), f0.size(), -40, 36);
     st.receive(f1.data(), f1.size(), -40, 36);
     check(st.take(rx) && st.take(rx) && st.stats().rx_repeat == repeats + 1, "the next fragment is no repeat");
+
+    /* Under Block Ack the MAC hands up an A-MPDU's retry after the frames
+     * that followed it: the station puts them back in sequence order. */
+    const auto seq_of_rx = [](const RxFrame &x) { return static_cast<unsigned>(x.data[22] >> 4 | x.data[23] << 4); };
+    st.tick(1000000);
+    check(st.sta_add_rx_ba(3, 100, 64) && st.rx_ba(3), "session on TID 3 at 100");
+    const auto r101 = qos(3, 101, 0, false), r100 = qos(3, 100, 0, false), r103 = qos(3, 103, 0, false);
+    st.receive(r101.data(), r101.size(), -40, 36);
+    check(!st.take(rx), "a frame after a gap waits");
+    st.receive(r100.data(), r100.size(), -40, 36);
+    check(st.take(rx) && seq_of_rx(rx) == 100 && st.take(rx) && seq_of_rx(rx) == 101 && !st.take(rx),
+          "the gap filled: both in order");
+    st.receive(r100.data(), r100.size(), -40, 36);
+    check(!st.take(rx) && st.reorder_duplicates() == 1, "behind the window: a duplicate");
+    st.receive(r103.data(), r103.size(), -40, 36);
+    st.tick(1000000 + 10000);
+    check(!st.take(rx), "a missing frame is waited for");
+    st.tick(1000000 + 50000);
+    check(st.take(rx) && seq_of_rx(rx) == 103 && st.reorder_timeouts() == 1, "given up after 40 ms");
+    const auto r104 = qos(3, 104, 0, false);
+    check(st.sta_remove_rx_ba(3) && !st.rx_ba(3), "session on TID 3 closed");
+    st.receive(r104.data(), r104.size(), -40, 36);
+    check(st.take(rx) && seq_of_rx(rx) == 104, "no session: straight through");
   }
 
   /* A send that fails while held frames go out leaves them first in line:

@@ -79,16 +79,44 @@ bool RtlStation::sta_set_key(bool group, unsigned key_index, const uint8_t key[1
   return _ptk.set(key);
 }
 
-bool RtlStation::sta_add_rx_ba(unsigned tid, uint16_t, uint16_t) {
+bool RtlStation::sta_add_rx_ba(unsigned tid, uint16_t ssn, uint16_t window) {
   if (!_active || tid >= 16) return false;
   if (!rx_ba(tid)) _stats.ba_sessions++;
   _rx_ba = static_cast<uint16_t>(_rx_ba | (1u << tid));
+  /* WifiStation asks only for a new dialog: the scoreboard starts at the
+   * AP's starting sequence; frames held for an earlier one come out first. */
+  _reorder.on_addba(_params.bssid, static_cast<uint8_t>(tid), ssn, window, _now,
+                    [this](const RxFrame &f) { ready(f); });
   return true;
 }
 
 bool RtlStation::sta_remove_rx_ba(unsigned tid) {
-  if (tid < 16) _rx_ba = static_cast<uint16_t>(_rx_ba & ~(1u << tid));
+  if (tid < 16) {
+    _rx_ba = static_cast<uint16_t>(_rx_ba & ~(1u << tid));
+    _reorder.on_delba(_params.bssid, static_cast<uint8_t>(tid), [this](const RxFrame &f) { ready(f); });
+  }
   return true;
+}
+
+void RtlStation::tick(uint64_t now_us) {
+  _now = now_us;
+  _reorder.flush_expired(now_us, [this](const RxFrame &f) { ready(f); });
+}
+
+void RtlStation::ready(const RxFrame &f) {
+  Rx r;
+  r.frame.assign(f.data, f.data + f.len);
+  r.dbm = f.dbm;
+  r.channel = f.channel;
+  r.opened = f.status != 0;
+  _ready.push_back(std::move(r));
+}
+
+void RtlStation::deliver(Rx &&r) {
+  const RxFrame f{r.frame.data(), r.frame.size(), r.dbm, r.channel, 0,
+                  static_cast<uint16_t>(r.opened ? kStaRxDecDone | kStaRxMicOk : 0), r.opened};
+  if (_reorder.process(f, _now, [this](const RxFrame &x) { ready(x); })) return;
+  _ready.push_back(std::move(r));
 }
 
 void RtlStation::sta_leave() {
@@ -96,6 +124,7 @@ void RtlStation::sta_leave() {
   _armed = false;
   _active = _associated = false;
   _rx_ba = 0;
+  _reorder.clear();
   _ptk.clear();
   for (auto &k : _gtk) k.clear();
   _held.clear();
@@ -212,7 +241,7 @@ void RtlStation::receive(const uint8_t *f, size_t len, int8_t dbm, uint8_t chann
   if (!(f[1] & 0x40)) {
     if (data) note_eapol(f, len, false, (f[1] & 0x08) ? "retry" : "first copy");
     r.frame.assign(f, f + len);
-    _ready.push_back(std::move(r));
+    deliver(std::move(r));
     return;
   }
   if (len < h + ccmp::kHeaderLen + ccmp::kMicLen) return;
@@ -222,7 +251,7 @@ void RtlStation::receive(const uint8_t *f, size_t len, int8_t dbm, uint8_t chann
     /* WifiStation counts and drops it as undecrypted. */
     _stats.rx_no_key++;
     r.frame.assign(f, f + len);
-    _ready.push_back(std::move(r));
+    deliver(std::move(r));
     return;
   }
   if (!key.open(f, len, r.frame)) {
@@ -256,7 +285,7 @@ void RtlStation::receive(const uint8_t *f, size_t len, int8_t dbm, uint8_t chann
   }
   _stats.rx_opened++;
   r.opened = true;
-  _ready.push_back(std::move(r));
+  deliver(std::move(r));
 }
 
 void RtlStation::note_eapol(const uint8_t *f, size_t len, bool out, const char *how) {

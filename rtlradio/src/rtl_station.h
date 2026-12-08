@@ -28,6 +28,7 @@
 
 #include "ccmp.h"
 #include "rtl_card.h"
+#include "rtl_rx_ba.h"
 #include "sta_device.h"
 
 namespace rtlsta {
@@ -132,6 +133,14 @@ public:
    * are dropped. */
   void receive(const uint8_t *f, size_t len, int8_t dbm, uint8_t channel);
   bool take(RxFrame &out);
+  /* The clock, every station step: a Block Ack gap that waited 40 ms is
+   * given up and the frames behind it come out of take(). */
+  void tick(uint64_t now_us);
+  /* The receive reorder under Block Ack: frames dropped as duplicates, gaps
+   * given up, and sessions started again after a jump in the AP's numbers. */
+  uint64_t reorder_duplicates() const { return _reorder.duplicates(); }
+  uint64_t reorder_timeouts() const { return _reorder.timeouts(); }
+  uint64_t reorder_resyncs() const { return _reorder.resyncs(); }
 
   struct Stats {
     uint64_t tx = 0, tx_failed = 0, tx_held = 0, tx_dropped = 0;
@@ -158,6 +167,10 @@ private:
     bool opened = false;
   };
   bool send_now(const std::vector<uint8_t> &f, const char *rate);
+  /* A frame for WifiStation: unicast QoS data of a TID under Block Ack goes
+   * through the reorder first, everything else straight to take(). */
+  void deliver(Rx &&r);
+  void ready(const RxFrame &f);
   void flush();
   void number(std::vector<uint8_t> &f, bool qos);
   /* Logs a 4-way handshake message going `out` or coming in (the first
@@ -183,6 +196,8 @@ private:
   int32_t _last_rx_seq[18];
   std::deque<Held> _held;
   std::deque<Rx> _ready;
+  RxBaReorder _reorder;
+  uint64_t _now = 0;
   std::vector<uint8_t> _out; /* the frame take() last handed out */
   Stats _stats;
   unsigned _eapol_logged = 0;
