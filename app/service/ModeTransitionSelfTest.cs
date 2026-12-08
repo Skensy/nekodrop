@@ -132,6 +132,13 @@ static class ModeTransitionSelfTest
               !Noop(NetMode.Concurrent, effective: NetMode.OnDemand),
               "a stored mode or an effective fallback that differs from the request is not a no-op");
 
+        Check(ControlPipe.ParseMode("concurrent") == NetMode.Concurrent && ControlPipe.ParseMode("OnDemand") == NetMode.OnDemand &&
+              ControlPipe.ParseMode("off") == NetMode.Off,
+              "the pipe takes the three mode names in any case");
+        Check(ControlPipe.ParseMode("7") is null && ControlPipe.ParseMode("-1") is null &&
+              ControlPipe.ParseMode("OnDemand,Off") is null && ControlPipe.ParseMode("") is null && ControlPipe.ParseMode(null) is null,
+              "the pipe refuses a number, a list or nothing as a mode (it was saved and stopped idle hand-backs)");
+
         Check(Supervisor.KeepUserWifiOff(NetMode.Concurrent, true) && !Supervisor.KeepUserWifiOff(NetMode.Concurrent, false),
               "a Wi-Fi disconnect in nekodrop stays while Concurrent mode is selected again");
         Check(!Supervisor.KeepUserWifiOff(NetMode.OnDemand, true) && !Supervisor.KeepUserWifiOff(NetMode.Off, true),

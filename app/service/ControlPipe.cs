@@ -81,7 +81,7 @@ public sealed class ControlPipe(Supervisor sup)
                     case "transfer-done": sup.TransferDone(); break;
                     case "stop": sup.Stop("asked by the client", giveBack: true); break;
                     case "mode":
-                        if (Enum.TryParse<NetMode>((string?)cmd?["mode"], true, out var m)) sup.SetMode(m);
+                        if (ParseMode((string?)cmd?["mode"]) is { } m) sup.SetMode(m);
                         break;
                     case "fast-unlock": sup.SetFastUnlock((bool?)cmd?["on"] ?? false); break;
                     case "coex-plan": sup.SetCoexPlan((bool?)cmd?["on"] ?? false); break;
@@ -130,6 +130,13 @@ public sealed class ControlPipe(Supervisor sup)
         catch (OperationCanceledException) { }
         finally { lock (_clients) _clients.Remove(writer); }
     }
+
+    /// <summary>A mode the service knows, or null. Enum.TryParse alone also takes numbers
+    /// ("7") and lists ("OnDemand,Off"): an undefined mode was saved to service.json, and
+    /// with it neither the Concurrent nor the On-Demand paths ran, so an idle card was
+    /// never given back to Windows.</summary>
+    internal static NetMode? ParseMode(string? text) =>
+        Enum.TryParse<NetMode>(text, true, out var mode) && Enum.IsDefined(mode) ? mode : null;
 
     /// <summary>One write at a time per client: a broadcast and a reply used to
     /// overlap on the same StreamWriter, which throws (Codex review #34).</summary>
