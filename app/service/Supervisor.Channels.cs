@@ -41,6 +41,12 @@ public sealed partial class Supervisor
     // above. A start that has heard nothing at all on 44 has no peer to keep it
     // there, so it goes back to 149 sooner.
     static readonly TimeSpan QuietAfterStart = TimeSpan.FromSeconds(90);
+    // Not while a connected station shares 44 with AWDL on a card that time-shares
+    // on the host (ChipTraits.StationHoldsAwdlChannel, the RTL8822CE): an iPhone
+    // does AWDL only while sharing, so 44 is quiet most of the time, and 149
+    // left the router's channel 70-80% of the time. On 2026-12-08 the card went
+    // 44, 149 after 90 s, 44 when the phone named it, every two minutes, each move
+    // a radio restart and a rejoin. A phone on the same router names 44.
     void Saw149(string why)
     {
         lock (_lock)
@@ -52,10 +58,11 @@ public sealed partial class Supervisor
     }
 
     internal static bool QuietChannelFallback(int channel, bool seen149, TimeSpan sinceAwdlHeard, TimeSpan sinceStart,
-                                              TimeSpan sinceData, bool heardSinceStart = true, int pinChannel = 0)
+                                              TimeSpan sinceData, bool heardSinceStart = true, int pinChannel = 0,
+                                              bool stationHoldsChannel = false)
     {
         var quiet = heardSinceStart ? QuietPeerChannel : QuietAfterStart;
-        return pinChannel == 0 && channel == 44 && seen149 && sinceAwdlHeard >= quiet && sinceStart >= quiet &&
+        return pinChannel == 0 && !stationHoldsChannel && channel == 44 && seen149 && sinceAwdlHeard >= quiet && sinceStart >= quiet &&
                sinceData >= TimeSpan.FromSeconds(60);
     }
 
@@ -79,8 +86,13 @@ public sealed partial class Supervisor
         var heardSinceStart = _lastAwdlHeard > _startedAt;
         silence = now - (heardSinceStart ? _lastAwdlHeard : _startedAt);
         return State == RadioState.On && QuietChannelFallback(_channel, _cfg.PeerVisits149, silence,
-            now - _startedAt, now - _lastData, heardSinceStart, _cfg.PinChannel);
+            now - _startedAt, now - _lastData, heardSinceStart, _cfg.PinChannel, StationHoldsAwdlChannel());
     }
+
+    /// <summary>A connected station on AWDL's channel, on a card whose station keeps AWDL there.</summary>
+    bool StationHoldsAwdlChannel() =>
+        Chip.Traits.StationHoldsAwdlChannel && _runningStationConnected &&
+        _runningStation is { } station && station.Channel == _channel;
 
     internal static bool ChannelMoveReady(bool hop, TimeSpan sinceData, TimeSpan peerSteady, TimeSpan sinceStart,
                                           TimeSpan sinceAwdlHeard) =>

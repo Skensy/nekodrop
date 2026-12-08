@@ -30,7 +30,8 @@ public sealed class Rtl8852Chip : IChipModule
     public RadioVendor Vendor => RadioVendor.Realtek;
     public string ExeName => "nekodrop-radio-rtl.exe";
     // winawdl_radio exits once awdld drops the pipe, after StopRxLoop() and HAXI DMA quiesce.
-    public ChipTraits Traits { get; } = new() { Stop = RadioStop.ExitsOnPipeClose };
+    // Its station (RTL8822CE) time-shares channels on the host: it keeps AWDL on the router's channel.
+    public ChipTraits Traits { get; } = new() { Stop = RadioStop.ExitsOnPipeClose, StationHoldsAwdlChannel = true };
     /// <summary>Only awdld's side of the high-throughput mode reaches this card.</summary>
     public RadioOptions Supported(AdapterProfile profile) => RadioOptions.HighThroughput;
 }

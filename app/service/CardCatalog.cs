@@ -349,7 +349,7 @@ public static class CardCatalog
         foreach (var (chip, want) in new (ChipKind, ChipTraits)[]
         {
             (ChipKind.Iwx, new() { Stop = RadioStop.QuitCheckExit, EarlyFirmwareFault = true }),
-            (ChipKind.Rtl8852, new() { Stop = RadioStop.ExitsOnPipeClose }),
+            (ChipKind.Rtl8852, new() { Stop = RadioStop.ExitsOnPipeClose, StationHoldsAwdlChannel = true }),
             (ChipKind.Rtw89, new() { Stop = RadioStop.QuitCheckExit }),
             (ChipKind.Mt7902, new() { SingleStream = true }),
             (ChipKind.Mt7925, new() { PanelHints = true, RestoreDriverOnFailedStart = true, PassiveChannelFallback = false,
