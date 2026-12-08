@@ -18,6 +18,9 @@ public sealed partial class App : Application
     public static int Main(string[] args)
     {
         if (SelfTests.TryRun(args) is { } exitCode) return exitCode;
+        // First, before the single-instance check: a sign-in start that never shows up in
+        // engine.log was never launched, rather than launched and gone at once.
+        EngineLog($"ui: process {Environment.ProcessId} started, args: {(args.Length == 0 ? "none" : DescribeArgs(args))}");
         // Started by the plugin store to replace this copy: wait for it to quit first.
         int after = Array.IndexOf(args, "--after");
         if (after >= 0 && after + 1 < args.Length)
