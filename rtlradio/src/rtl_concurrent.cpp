@@ -773,7 +773,7 @@ struct Concurrent::Impl {
 };
 
 Concurrent::Concurrent(Card &card, uint8_t awdl_channel, uint8_t awdl_width, Say say)
-    : _impl(std::make_unique<Impl>(card, awdl_channel, awdl_width, std::move(say))) {}
+    : _impl(std::make_shared<Impl>(card, awdl_channel, awdl_width, std::move(say))) {}
 
 Concurrent::~Concurrent() { stop(); }
 
@@ -788,8 +788,11 @@ void Concurrent::start(const std::string &sta_config) {
   if (!sta_config.empty()) m.start_station(sta_config);
   m.worker = std::thread([&m] { m.run(); });
   /* The service's Wi-Fi scans and rejoins, as the Intel radio takes them. The
-   * thread blocks in fgets, so it is left to end with the process. */
-  std::thread([&m] {
+   * thread blocks in fgets, so it is left to end with the process; it holds
+   * its own reference, so a line read after this object is gone (main
+   * returning while the service still writes) does not touch freed memory. */
+  std::thread([self = _impl] {
+    Impl &m = *self;
     char line[160];
     while (!m.stopping && std::fgets(line, sizeof(line), stdin)) {
       line[std::strcspn(line, "\r\n")] = 0;

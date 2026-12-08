@@ -71,7 +71,9 @@ public:
 
 private:
   struct Impl;
-  std::unique_ptr<Impl> _impl;
+  /* Shared with the stdin reader, which is left blocked in fgets when the
+   * radio stops: it must not outlive what it pushes to. */
+  std::shared_ptr<Impl> _impl;
 };
 
 } // namespace rtlsta
