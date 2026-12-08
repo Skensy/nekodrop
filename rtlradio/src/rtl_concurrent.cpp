@@ -242,6 +242,7 @@ struct Concurrent::Impl {
   bool moving = false;
   unsigned awdl_sending = 0;
   std::atomic<uint8_t> rx_channel{0};
+  std::atomic<uint8_t> router_ch{0}; /* the AP's channel once the station started */
 
   /* ---- AWDL's clock and our plan, shared with the pipe thread ---- */
   std::mutex plan_mu;
@@ -315,6 +316,7 @@ struct Concurrent::Impl {
     ap.set(dev->ap());
     own.set(dev->addr());
     std::memcpy(probe_addr, dev->addr(), 6);
+    router_ch = cfg.channel;
     say(format("station: joining \"%s\" on channel %u at up to %u MHz, AWDL on %u%s", cfg.ssid.c_str(), cfg.channel,
                cfg.max_width, awdl_ch,
                cfg.channel == awdl_ch ? " (one channel for both)" : " (the card moves between the two)"));
@@ -802,6 +804,7 @@ void Concurrent::start(const std::string &sta_config) {
 void Concurrent::stop() {
   Impl &m = *_impl;
   if (!m.started || m.stopping.exchange(true)) return;
+  m.router_ch = 0;
   m.ev_cv.notify_all();
   m.air_cv.notify_all();
   if (m.worker.joinable()) m.worker.join();
@@ -815,6 +818,8 @@ bool Concurrent::before_awdl_tx(std::vector<uint8_t> &message) { return _impl->b
 void Concurrent::after_awdl_tx() {
   if (_impl->started) _impl->after_awdl_tx();
 }
+
+uint8_t Concurrent::router_channel() const { return _impl->router_ch; }
 
 int Concurrent::test_switch(Card &card, uint8_t a, uint8_t w, unsigned moves, const Say &say) {
   /* Two moves: to another non-radar 5 GHz channel at the same width

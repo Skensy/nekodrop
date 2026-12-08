@@ -59,6 +59,12 @@ public:
   /* The pipe thread, after that frame went out: lets the worker move. */
   void after_awdl_tx();
 
+  /* Any thread: the access point's channel once the station has started,
+   * 0 without one (or after stop). The radio reports it as the peer's
+   * channel when the phone spends AWDL slots there too, so AWDL and the
+   * station share one channel instead of the card moving between two. */
+  uint8_t router_channel() const;
+
   /* --test-switch: times `moves` moves between the AWDL channel and another
    * (a fast retune and a full channel set), then returns the exit code. */
   static int test_switch(Card &card, uint8_t channel, uint8_t width, unsigned moves, const Say &say);

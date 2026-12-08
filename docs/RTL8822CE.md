@@ -128,6 +128,26 @@ primary code never changes at a given width, every 5 GHz move at AWDL's
 width is a fast retune. AWDL's own 80 MHz block on 44 or 149 is a
 pre-existing matter of the on-demand bring-up and unchanged here.
 
+**First joins (2026-12-08, `SUBSYS_1E251058`).** With port 1's beacon
+function on, the station joined a WPA2 router on channel 44 within a second
+and passed traffic. AirDrop from an iPhone on the same router was slow,
+though: 0.45 MB/s for 9 MB, and 0.15-0.6 MB/s for a 140 MB video. AWDL ran
+on 149, the peer channel learned earlier. The phone's sequence was
+`44 44 149 0 0 0 0 44 6 44 44 44 0 0 0 44`: 44 in seven entries, 149 in
+one. The card moved between 149 and 44, spent 23-50% of the time on the
+router's channel, and met the phone in one entry of 16. The shared rule
+(`awdl_policy.h` `peer_channel()`) counts 44 in the phone's Wi-Fi entries
+(7, 15) against it whenever 149 appears at all, so it named 149. In
+Concurrent mode the radio now reports the router's channel as the peer's
+whenever the phone's sequence names it in an AWDL entry. The service then
+moves AWDL there once (after its usual idle and steady-peer wait) and
+remembers it, so AWDL and the station share one channel and nothing moves.
+In On-Demand mode the rule is unchanged.
+
+The AP's Block Ack requests are still declined (`cfg.block_ack = false`):
+the host has no reorder buffer for the station yet, so the router sends
+one frame at a time.
+
 ### Where it lives
 
 - `rtlradio/src/rtl_card.h`: the card calls the station makes (send, tune,

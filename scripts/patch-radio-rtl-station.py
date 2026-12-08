@@ -17,7 +17,9 @@
 #   rtlsta::Concurrent sees every received frame first, gates awdld's frames
 #   while the card is on the router's channel, and takes the service's
 #   "scan"/"rejoin" on stdin; --sta-config FILE starts the station and
-#   --test-switch N times channel moves. Other cards run as before.
+#   --test-switch N times channel moves. Other cards run as before. With a
+#   station on 44 or 149, the peer channel it reports is the router's when
+#   the phone's sequence names it, so AWDL joins the station's channel.
 #
 # Idempotent; exits with an error when the sources no longer match.
 import pathlib
@@ -106,6 +108,18 @@ RADIO = [
      'unsigned seq_logged = 0; /* pipe thread only */' + NL +
      '/* ' + MARK + ': the station beside AWDL, or null. */' + NL +
      'rtlsta::Concurrent *g_concurrent = nullptr;' + NL),
+    # The phone's channel: the router's, when the phone also spends AWDL
+    # slots there. An iPhone on the same router names it in most entries
+    # ("44 44 149 0 0 0 0 44 6 44 44 44 0 0 0 44") and 149 in one; the rule
+    # of patch-radio-rtl.py picked 149, so the card moved between 149 and 44
+    # and met the phone in 1 entry of 16 (0.15-0.5 MB/s, the router's
+    # channel 23-50% of the time). On one channel nothing moves.
+    ('  const bool names149 = names(149, false);' + NL,
+     '  /* ' + MARK + ': the router\'s channel when the phone uses it too. */' + NL +
+     '  if (const unsigned router = g_concurrent ? g_concurrent->router_channel() : 0u;' + NL +
+     '      (router == 44 || router == 149) && names(router, true))' + NL +
+     '    return router;' + NL +
+     '  const bool names149 = names(149, false);' + NL),
     ('''    if (header.type == RADIO_LINK_TX) {
       if (session.aggregate)''',
      '''    if (header.type == RADIO_LINK_TX) {
