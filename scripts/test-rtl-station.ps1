@@ -22,9 +22,6 @@ $reProfile = '(All User Profile|Profilo di tutti gli utenti|\u6240\u6709\u7528\u
 $reKey = '(Key Content|Contenuto chiave|\u5173\u952e\u5185\u5bb9)\s*:\s*(.+)$'
 $repo = Split-Path $PSScriptRoot -Parent
 $root = Join-Path $repo 'build\rtlradio'
-$devcon = Get-ChildItem (Join-Path $repo 'third_party\wdk-nuget\wdk\c\Tools') -Recurse -Filter devcon.exe |
-          Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1 -ExpandProperty FullName
-if (-not $devcon) { throw 'devcon.exe not found under third_party\wdk-nuget: run scripts\fetch-deps.ps1' }
 $exe = Join-Path $root 'winawdl_radio.exe'
 if (-not (Test-Path $exe)) { throw "$exe missing: run scripts\build-radio-rtl.ps1" }
 $logs = Join-Path $root 'logs'
@@ -33,6 +30,25 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $log = Join-Path $logs "station-$stamp.log"
 function Say([string]$s) { $s; Add-Content -Path $log -Value $s -Encoding utf8 }
 trap { Say "error: $_ (line $($_.InvocationInfo.ScriptLineNumber))"; break }
+
+# Binds the card to a driver package in the store, as the service and
+# installer\restore.ps1 do (devcon's "update"; INSTALLFLAG_FORCE). In a job,
+# with a time limit: the call has been seen to block for minutes.
+function Bind-Inf([string]$inf, [string]$hwid) {
+  $job = Start-Job -ScriptBlock {
+    param($h, $v)
+    Add-Type -Namespace NekoRtlTest -Name NewDev -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("newdev.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+public static extern bool UpdateDriverForPlugAndPlayDevicesW(System.IntPtr hwnd, string hardwareId, string infPath, uint flags, out bool reboot);
+'@
+    $r = $false
+    [NekoRtlTest.NewDev]::UpdateDriverForPlugAndPlayDevicesW([IntPtr]::Zero, $h, $v, 1, [ref]$r)
+  } -ArgumentList $hwid, (Join-Path "$env:windir\INF" $inf)
+  $ok = $false
+  if (Wait-Job $job -Timeout 90) { $ok = [bool](Receive-Job $job | Select-Object -Last 1) }
+  Remove-Job $job -Force -ErrorAction SilentlyContinue
+  if (-not $ok) { Say "binding $inf did not succeed within 90 s" }
+}
 
 function Get-Card { Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\VEN_10EC&DEV_C822*' } | Select-Object -First 1 }
 function Card-Inf { (Get-PnpDeviceProperty -InstanceId (Get-Card).InstanceId -KeyName DEVPKEY_Device_DriverInfPath).Data }
@@ -54,7 +70,7 @@ if ($vendorInf -eq $proxyInf) {
   $vendorInf = $store.PnpUtil.Driver | Where-Object { $_.ProviderName -like 'Realtek*' -and $_.ClassName -eq 'Net' } |
                Select-Object -Last 1 -ExpandProperty DriverName
   if (-not $vendorInf) { throw 'Realtek''s driver is not in the driver store' }
-  & $devcon update "$env:windir\INF\$vendorInf" $hwid | Out-Null
+  Bind-Inf $vendorInf $hwid
   Say "card given back to $vendorInf before the test"
 }
 Say "proxy $proxyInf, vendor $vendorInf, $hwid"
@@ -128,7 +144,7 @@ function Wait-Radio([string]$task, [int]$limit) {
 }
 
 try {
-  & $devcon update "$env:windir\INF\$proxyInf" $hwid | Out-Null
+  Bind-Inf $proxyInf $hwid
   Start-Sleep 3
   Say "bound to $(Card-Inf)"
 
@@ -182,7 +198,7 @@ try {
   }
 } finally {
   Remove-Item $conf -ErrorAction SilentlyContinue
-  & $devcon update "$env:windir\INF\$vendorInf" $hwid | Out-Null
+  Bind-Inf $vendorInf $hwid
   Start-Sleep 3
   Say "given back to $(Card-Inf)"
   Start-Service NekoDropService -ErrorAction SilentlyContinue
