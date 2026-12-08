@@ -1,10 +1,81 @@
 # Changelog / 更新日志
 
 > Release channels / 发布通道：
-> - **Stable（稳定版 / Latest）**：长期保留、经过稳定基线锁定的版本。当前稳定版为 **`v2.8.0`**（首个稳定基线为 `v0.1.22`）。
-> - **Hourly（每时预览版 / Pre-release）**：持续迭代的预览版（客户端默认也会收到；取消勾选「包括预览版」就只收稳定版）；GitHub Releases 仅滚动保留最新 4 个每时版 + 稳定版（最多 5 个 Release），历史 Git Tag 全部保留。
+> - **Stable（稳定版 / Latest）**：长期保留、经过稳定基线锁定的版本。当前稳定版为 **`v2.9.0`**（首个稳定基线为 `v0.1.22`）。
+> - **Hourly（每时预览版 / Pre-release）**：持续迭代的预览版（客户端默认也会收到；取消勾选「包括预览版」就只收稳定版）；GitHub Releases 保留最新 4 个每时版，稳定版从 v2.8.0 起全部保留，历史 Git Tag 全部保留。
 
 ---
+
+## v2.9.2 (Preview / 预览版)
+
+**修复 / Fixed**
+- **用过 VPN 之后，不再出现「Wi-Fi 已连接但网页打不开」**：深信服 EasyConnect 这类 VPN 会改掉网卡的 DNS，断开后却不改回 nekodrop 的网卡。现在「同时联网和 AirDrop」模式下，如果网卡上另外设置的 DNS 都没有应答，而路由器给的 DNS 正常，nekodrop 会在一分钟内自动改回路由器的 DNS。VPN 正在使用时不受影响；你自己设的 DNS 如果只是在当前网络用不了，换到能用的网络会自动恢复。 / **No more "Wi-Fi connected, but no page opens" after using a VPN**: VPN clients such as Sangfor EasyConnect change the DNS servers of every adapter and do not change them back on nekodrop's. In Concurrent mode, when none of the DNS servers set on the adapter answers and the router's do, nekodrop now goes back to the router's within a minute. A VPN in use is not affected, and DNS servers you set yourself come back on a network where they work.
+- **用旧版互传协议（v1）的手机不再显示成「可发送」**（[#362](https://github.com/zheznanohana/nekodrop/issues/362)、[#394](https://github.com/zheznanohana/nekodrop/issues/394)，感谢 @OldSaria66 和 @amao12580）：nekodrop 还不能和这类手机互传，以前却显示「可发送」，点了只报一串代码。现在会直接写明「旧版互传，暂不支持」，并提示可以改用 LocalSend。有些手机的名字显示成一长串乱码，也一并修好了。 / **Phones with the older Android Share protocol (v1) no longer say "Ready"** (#362, #394, thanks @OldSaria66 and @amao12580): nekodrop cannot exchange files with them yet, but listed them as ready and then failed with a bare code. They now say "Older Android Share, not supported yet" and point to LocalSend. Some phones also showed a long string of random characters as their name; that is fixed too.
+
+**改进 / Improved**
+- **在 5 GHz 信道上反复卡住时，自动改用 6 信道**（[#286](https://github.com/zheznanohana/nekodrop/issues/286)，感谢 @hq999999 的多份日志）：有的 AX210 一到 149 信道就发不出数据，以前会一直在 149 上重启。现在两分钟内第二次卡住，就自动退回 6 信道并留在那里，能传但速度较慢。在「网卡与高级」里指定了固定信道的不受影响。诊断日志也会记下卡住时网卡的状态，方便继续查原因。 / **AirDrop moves to channel 6 when a 5 GHz channel keeps stalling** (#286, thanks @hq999999 for the logs): some AX210 cards stop sending as soon as they use channel 149, and nekodrop kept restarting them there. After a second stall within two minutes it now goes to channel 6 and stays there: slower, but it works. A fixed channel you chose in settings is kept. The log also records the state of the card during a stall, to help find the cause.
+
+## v2.9.1 (Preview / 预览版)
+
+**新增 / Added**
+- **可以保留文件原来的时间**（[#392](https://github.com/zheznanohana/nekodrop/pull/392)，感谢 @mihomoQ）：在「设置 → 网络与接收」打开「保留文件原始时间戳」后，通过 AirDrop、LocalSend 和互传联盟收到的文件会保留原来的创建和修改时间，照片和视频尽量用拍摄时间。默认关闭，这样新收到的文件仍按接收时间排在最前。 / **Received files can keep their original dates** (#392, thanks @mihomoQ): turn on "Preserve original file timestamps" in Settings → Network, and files received over AirDrop, LocalSend and Android Share keep their creation and modification times; photos and videos use the capture date where possible. It is off by default, so new files still sort by when they arrived.
+
+**改进 / Improved**
+- **MT7922 / RZ616 的 AirDrop 快了很多**（[#387](https://github.com/zheznanohana/nekodrop/pull/387)，感谢 @YiHoooong 实测）：作者给 iPhone 发一个 621 MB 的视频，速度为 43–65 MB/s；以前发送最高只有约 5.5–10 MB/s。打开高吞吐模式时，从 iPhone 接收约 41–51 MB/s。 / **Much faster AirDrop on the MT7922 / RZ616** (#387, thanks @YiHoooong for the tests): the author sent a 621 MB video to an iPhone at 43–65 MB/s, where sending used to top out at about 5.5–10 MB/s. With high-throughput mode on, receiving from an iPhone ran at about 41–51 MB/s.
+- **接收大文件时开着 nekodrop 窗口，不再拖慢速度**（[#393](https://github.com/zheznanohana/nekodrop/issues/393)，感谢 @YiHoooong 的对比测试）：Wi-Fi 和蓝牙共用一张网卡时，窗口打开后的蓝牙广播会抢占传输时间，作者在 MT7922 上测得速度从 51 掉到 13 MB/s。现在接收超过 3 秒就暂停广播，传完再恢复。 / **Keeping the nekodrop window open no longer slows down a large receive** (#393, thanks @YiHoooong for the comparison): when Wi-Fi and Bluetooth share one card, the Bluetooth beacon that runs while the window is open took time from the transfer; on an MT7922 the speed fell from 51 to 13 MB/s. The beacon now pauses once a receive has lasted 3 seconds and comes back afterwards.
+
+## v2.9.0 (Stable / 稳定版)
+
+> 新的稳定版，替代 `v2.8.0`，包含 `v2.8.1`–`v2.8.9` 的全部改动，主要内容列在下面，细节见 [CHANGELOG.md](https://github.com/zheznanohana/nekodrop/blob/main/CHANGELOG.md)。/ New **Stable**, superseding `v2.8.0`, with everything from `v2.8.1`–`v2.8.9`. The main changes are below; details are in CHANGELOG.md.
+
+**v2.8.9 之后新增的修复 / New since v2.8.9**
+- **第三方插件会跟着网络变化自动启动和重启**：以前开机时还没连上网，需要局域网的插件就一直不启动；换了 Wi-Fi，插件还在用旧的 IP 地址。现在网络稳定后会自动处理，正在传文件时会等传完。 / **Third-party plugins follow network changes**: a plugin that needs the local network never started if the PC was still offline when nekodrop started, and kept the old IP address after a switch to another Wi-Fi. nekodrop now starts or restarts it once the network has settled, and waits for a running transfer to finish.
+- 插件开发文档写清楚了怎样在后台一直能被发现，以及怎样弹出接收文件的通知。 / The plugin docs now explain how to stay discoverable in the background and how to show the receive notification.
+
+**自 v2.8.0 以来：网卡和速度 / Since v2.8.0: cards and speed**
+- **Intel 网卡传文件更快，上网更稳**（[#355](https://github.com/zheznanohana/nekodrop/pull/355)、[#378](https://github.com/zheznanohana/nekodrop/pull/378)，感谢 @mihomoQ）：AX210 按需模式发给 iPhone 从 41.5 提高到 52.1 MB/s；「同时联网和 AirDrop」模式下，Wi-Fi 和 AirDrop 在同一信道时延迟更稳，连 iPhone 热点不再丢包。 / **Intel cards: faster transfers, steadier Wi-Fi** (thanks @mihomoQ): sending to an iPhone from an AX210 in On-Demand mode went from 41.5 to 52.1 MB/s. In Concurrent mode, latency is steadier when Wi-Fi and AirDrop share a channel, and an iPhone hotspot no longer loses packets.
+- **Realtek RTL8852BE 的 AirDrop 双向可用**（[#350](https://github.com/zheznanohana/nekodrop/pull/350)，感谢 @Windyskr）：发给 iPhone 从约 0.4 提高到 36–40 MB/s，接收从 6–10 提高到约 32 MB/s。 / **Realtek RTL8852BE: AirDrop works both ways** (thanks @Windyskr): sending to an iPhone went from about 0.4 to 36–40 MB/s, and receiving from 6–10 to about 32 MB/s.
+- **MT7902 从 iPhone 接收不再只有约 160 KB/s**（[#354](https://github.com/zheznanohana/nekodrop/issues/354)，感谢 @simple66666），实测约 10 MB/s。 / **MT7902: receiving from an iPhone is no longer stuck at about 160 KB/s** (thanks @simple66666); it reached about 10 MB/s in their test.
+- **实验性支持 Lunar Lake 笔记本上的 AX211**（[#383](https://github.com/zheznanohana/nekodrop/issues/383)，感谢 @PafaTao）。 / **Experimental support for the AX211 in Lunar Lake laptops** (thanks @PafaTao).
+
+**自 v2.8.0 以来：上网 / Since v2.8.0: staying online**
+- **连着企业网、校园网时不再断网**（[#352](https://github.com/zheznanohana/nekodrop/issues/352)，感谢 @bestxby）：「同时联网和 AirDrop」模式连不上需要账号登录的 Wi-Fi（802.1X），现在会自动改用按需模式。需要网页登录的 Wi-Fi 也更容易拿到 IP 地址（[#381](https://github.com/zheznanohana/nekodrop/pull/381)，感谢 @mihomoQ）。 / **Company and campus Wi-Fi no longer goes offline** (thanks @bestxby): Concurrent mode cannot join Wi-Fi with an account sign-in (802.1X), so nekodrop now switches to On-Demand mode. Wi-Fi with a login page is also more likely to give the PC an IP address (thanks @mihomoQ).
+- **检测到 Clash 的 TUN 网卡时，自动打开「Clash TUN 联动」**（[#363](https://github.com/zheznanohana/nekodrop/issues/363)），不想用可以在「设置 → 插件」移除。 / **Clash TUN switching turns on by itself when a Clash TUN adapter is found**; remove it in Settings → Plugins if you do not want it.
+- **Wi-Fi 断线和电脑唤醒后的恢复更可靠**（[#379](https://github.com/zheznanohana/nekodrop/pull/379)，感谢 @mihomoQ）。 / **More reliable recovery after Wi-Fi drops and after sleep** (thanks @mihomoQ).
+
+**自 v2.8.0 以来：收发文件 / Since v2.8.0: sending and receiving**
+- **小米手机可以直接发文件到电脑，不用每次扫码**（[#372](https://github.com/zheznanohana/nekodrop/pull/372)，感谢 @cute-aaa）：在电脑上登录一次小米账号，手机上选「我的笔记本」。小米手机也能设为默认发送设备、存进中继规则（[#357](https://github.com/zheznanohana/nekodrop/issues/357)，感谢 @niustark）。 / **Xiaomi phones can send straight to the PC, with no QR code each time** (thanks @cute-aaa): sign in to your Xiaomi account once on the PC, then pick "My laptop" on the phone. A Xiaomi phone can also be a default send device and part of a relay rule (thanks @niustark).
+- **接收大文件和大量实况照片不再中途卡住或失败**（[#377](https://github.com/zheznanohana/nekodrop/issues/377)，感谢 @caixiaohu1641687398）。 / **Large files and big batches of Live Photos no longer stall or fail midway** (thanks @caixiaohu1641687398).
+- **默认接收文件夹跟随 Windows 的「下载」位置**（[#356](https://github.com/zheznanohana/nekodrop/pull/356)，感谢 @yiming564）：把「下载」移到别的盘后，新收到的文件会存到那里。 / **The default receive folder follows Windows Downloads** (thanks @yiming564): if you moved Downloads to another drive, new files go there.
+- **一加等手机不再重复显示成两台**（[#388](https://github.com/zheznanohana/nekodrop/pull/388)，感谢 @YiHoooong），**粘贴的截图不再变成全透明**（[#373](https://github.com/zheznanohana/nekodrop/pull/373)，感谢 @charleszhang309）。 / **OnePlus and similar phones no longer show up twice** (thanks @YiHoooong), and **pasted screenshots no longer turn fully transparent** (thanks @charleszhang309).
+
+**自 v2.8.0 以来：第三方插件和后台 / Since v2.8.0: plugins and background use**
+- **插件可以一键更新，一次就能卸干净**；插件经你允许后可以弹窗，例如请你输入配对码。 / **Plugins update in one click and uninstall completely the first time**; with your permission they can show a window, for example to ask for a pairing code.
+- **后台更省电**（[#380](https://github.com/zheznanohana/nekodrop/pull/380)，感谢 @mihomoQ）：打开拖拽悬浮窗时，作者测得桌面空闲时的 CPU 用量少了约 79%。 / **Less work in the background** (thanks @mihomoQ): with the drag window on, the author measured about 79% less CPU use on an idle desktop.
+
+## v2.8.9 (Preview / 预览版)
+
+**改进 / Improved**
+- **Intel 网卡发送更快**（[#378](https://github.com/zheznanohana/nekodrop/pull/378)，感谢 @mihomoQ 实测）：作者在 AX210 上给 iPhone 发一个 778 MB 的视频，按需模式从 41.5 提高到 52.1 MB/s，「同时联网和 AirDrop」模式从 40.2 提高到 47.1 MB/s。 / **Faster sending on Intel cards** (#378, thanks @mihomoQ for the tests): sending a 778 MB video to an iPhone from an AX210 went from 41.5 to 52.1 MB/s in On-Demand mode, and from 40.2 to 47.1 MB/s in Concurrent mode.
+- **切换模式时更快把网络交还给 Windows**（[#379](https://github.com/zheznanohana/nekodrop/pull/379)，感谢 @mihomoQ）：清理 nekodrop 虚拟网卡的地址，从约 1.4 秒缩短到不到 0.1 秒。 / **The network goes back to Windows sooner when you switch modes** (#379, thanks @mihomoQ): clearing the address of nekodrop's virtual adapter takes under 0.1 seconds instead of about 1.4.
+- **后台更省电**（[#380](https://github.com/zheznanohana/nekodrop/pull/380)，感谢 @mihomoQ 实测）：打开拖拽悬浮窗时，nekodrop 不再监听系统里每个窗口的弹出，作者测得桌面空闲时的 CPU 用量少了约 79%。按需模式的蓝牙唤醒也只处理隔空投送的广播。 / **Less work in the background** (#380, thanks @mihomoQ for the tests): with the drag window on, nekodrop no longer listens to every window that opens in Windows; the author measured about 79% less CPU use on an idle desktop. Bluetooth wake in On-Demand mode now only handles AirDrop advertisements.
+- **收到的文件名更安全**（#380）：LocalSend、互传联盟和小米互传会去掉文件名里能伪装扩展名的隐藏字符。 / **Safer names for received files** (#380): LocalSend, Android Share and Xiaomi Share drop hidden characters that can disguise a file's extension.
+
+**修复 / Fixes**
+- **连着企业网、校园网时，不会再因为「同时上网和 AirDrop」而断网**（[#352](https://github.com/zheznanohana/nekodrop/issues/352)，感谢 @bestxby 的日志）：需要账号登录的 Wi-Fi（802.1X）在这个模式下连不上，以前网卡仍会被接管，整台电脑没有网。现在会自动改用按需模式，并说明原因。 / **Company and campus Wi-Fi no longer goes offline in Concurrent mode** (#352, thanks @bestxby for the logs): this mode cannot join Wi-Fi with an account sign-in (802.1X), but nekodrop still took the card and left the PC without a network. It now switches to On-Demand mode and says why.
+- **Wi-Fi 断线和电脑唤醒后的恢复更可靠**（#379）：适用于「同时联网和 AirDrop」模式。自动重连的网络不再被当成你手动选的；电脑唤醒时如果 nekodrop 正忙，也不会漏掉重新启动网卡。 / **More reliable recovery after Wi-Fi drops and after sleep** (#379): for Concurrent mode. A network rejoined automatically no longer counts as one you picked, and the card restart after sleep is no longer missed when nekodrop is busy at that moment.
+- **托盘图标更稳定**（#380）：注册右键菜单时不会再关掉后台的 nekodrop，全新的 Windows 11 上图标颜色也能看清。 / **A steadier tray icon** (#380): registering the Explorer menu no longer closes nekodrop in the background, and the icon is visible on a fresh Windows 11.
+- **小米手机可以存进中继规则**，断开后也会从列表里消失（#380）。 / **Xiaomi phones can be kept in relay rules**, and leave the list when they disconnect (#380).
+
+## v2.8.8 (Preview / 预览版)
+
+**改进 / Improved**
+- **检测到 Clash 的 TUN 网卡时，自动打开「Clash TUN 联动」**（[#363](https://github.com/zheznanohana/nekodrop/issues/363)、[#352](https://github.com/zheznanohana/nekodrop/issues/352)）：以前在「同时联网和 AirDrop」模式下开 TUN 可能上不了网，要自己去加装这个插件。现在会自动打开并弹出通知，不需要管理员确认。在「设置 → 插件」移除后，不会再自动打开。适用于 Clash Verge Rev、FlClash 等使用 mihomo 内核的客户端；FlClash 仍需先开启一次外部控制器。 / **Clash TUN switching turns on by itself when a Clash TUN adapter is found** (#363, #352): in Concurrent mode, turning on TUN could cut off the internet until you added this module yourself. nekodrop now turns it on and shows a notification, with no administrator prompt. If you remove it in Settings → Plugins, it stays off. This covers clients with a mihomo core, such as Clash Verge Rev and FlClash; FlClash still needs its external controller turned on once.
+- **发送完成后，等约 8 秒再重新唤醒对方的隔空投送**（[#374](https://github.com/zheznanohana/nekodrop/pull/374)，感谢 @charleszhang309）：以前传完立刻唤醒。现在先给 iPhone 一点收尾时间，好让它传完后更容易重新出现在列表里。每次发送后只唤醒一次，关掉 nekodrop 窗口就取消。 / **After a send, nekodrop waits about 8 seconds before waking the receiver's AirDrop again** (#374, thanks @charleszhang309): it used to do this at once. The iPhone now gets a moment to finish, which should help it show up in the list again. This happens once per send and is cancelled when you close the nekodrop window.
+- **电脑名太短时会提示**（[#389](https://github.com/zheznanohana/nekodrop/issues/389)，感谢 @kato-megumi-0923 定位原因）：电脑名少于 8 个字符时，OPPO / 一加 / 真我手机搜不到电脑。互传联盟的设置里现在会说明，改名并重启即可。 / **A hint when the computer name is too short** (#389, thanks @kato-megumi-0923 for finding the cause): OPPO, OnePlus and realme phones cannot find a PC whose name has fewer than 8 characters. The Android Share setting now says so; rename the PC and restart.
+
+**修复 / Fixes**
+- **一加等手机不再重复显示成两台**（[#388](https://github.com/zheznanohana/nekodrop/pull/388)，感谢 @YiHoooong 在一加 Ace 5 上实测）：多出来的那台标着「仅接收」，点了发不出去。 / **OnePlus and similar phones no longer show up twice** (#388, thanks @YiHoooong, tested on a OnePlus Ace 5): the extra entry said "Receive only" and could not be sent to.
 
 ## v2.8.7 (Preview / 预览版)
 

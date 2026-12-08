@@ -151,6 +151,15 @@ public sealed partial class Supervisor
                         if (fresh is null && !Wlan.IsConnecting(nativeInterface)) break;
                     }
                 }
+                // Windows is on a network the station can never join (802.1X, WEP): taking the
+                // card left the whole PC offline (#352).
+                if (fresh is not null && Wlan.Unjoinable(fresh) is { } unjoinable)
+                {
+                    Say($"Wi-Fi: {why}; Windows keeps the card and AirDrop runs on demand");
+                    lock (_lock) { _fallbackReason = unjoinable; _wanted = false; State = RadioState.Off; }
+                    Publish();
+                    return false;
+                }
                 if (fresh is not null)
                 {
                     lock (_lock) { _net = fresh; _joinOrigin = JoinOrigin.Inherited; _pendingManualSuccess = null; }
@@ -227,6 +236,8 @@ public sealed partial class Supervisor
                 // The radio counts AWDL frames from 0 again; without this a restart
                 // hid every frame until the old count was passed (#186).
                 _rxAwdl = 0;
+                _rxToUs = 0;
+                _connectedAt = DateTime.MaxValue;
                 launch = CardCatalog.BuildRadioLaunch(_profile, channel, kernel, _cfg.Country, staConf, true, _cfg.FastUnlock,
                     _cfg.CoexPlan, btCoexBalanced: true, highThroughput: _cfg.HighThroughput,
                     ax201SofChannel149Test20MHz: _cfg.Ax201SofChannel149Test20MHz ?? true);
@@ -347,6 +358,8 @@ public sealed partial class Supervisor
             if (AwdldTakesFixedAddress(exe)) args = [.. args, "-a", StableAwdlMac()];
             else Say("awdld does not take -a (built from source?): the AWDL address changes every run");
         }
+        _awdldRxData = -1;
+        _awdldUnicastRx = -1;
         _awdld = Spawn(exe, args, OnAwdldLine);
     }
 
@@ -632,7 +645,9 @@ public sealed partial class Supervisor
             }
             catch (InvalidOperationException) { if (ReferenceEquals(p, _radio)) clean = false; }
         }
-        _awdld = _radio = null;
+        // Not disposed: the watchdog reads HasExited on its own snapshot of these,
+        // which throws on a disposed Process and would end the watchdog for good.
+        lock (_lock) _awdld = _radio = null;
         return clean;
     }
 }

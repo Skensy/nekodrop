@@ -11,22 +11,45 @@ public sealed partial class Supervisor
     async Task Watchdog(CancellationToken ct)
     {
         var lastRound = DateTime.UtcNow;
+        bool wakePending = false;
+        var wakeSince = DateTime.MinValue;
+        int wakeGen = -1;
         // One round of checks. Every exit used to be a `continue` of the loop below; a
         // throw from any of them (a failed service.json save, a synchronous hand-back)
         // ended this task for good, unseen, and with it idle hand-backs, daemon restarts
         // and the gateway probe. GuardedRound logs it and the next round runs.
         async Task Round()
         {
-            // A 2 s wait that took far longer: Windows slept. The card lost its
-            // firmware state while the radio process kept its view of the link,
-            // so Wi-Fi and AirDrop stayed dead after waking: start the radio again.
-            var slept = DateTime.UtcNow - lastRound > TimeSpan.FromSeconds(30);
-            lastRound = DateTime.UtcNow;
+            // A 2 s wait that took far longer: Windows slept. Keep wakePending
+            // sticky only while _launchGate is busy, and drop it if a fresh
+            // post-wake launch has already started so a radio in Starting after
+            // resume is never restarted a second time.
+            var roundNow = DateTime.UtcNow;
+            if (roundNow - lastRound > TimeSpan.FromSeconds(30))
+            {
+                DateTime startedAt;
+                int gen;
+                lock (_lock) { startedAt = _startedAt; gen = _launchGen; }
+                if (startedAt <= lastRound)
+                {
+                    wakePending = true;
+                    wakeSince = lastRound;
+                    wakeGen = gen;
+                }
+            }
+            lastRound = roundNow;
+            if (wakePending)
+            {
+                lock (_lock)
+                    if (_launchGen != wakeGen || (_startedAt != DateTime.MaxValue && _startedAt > wakeSince))
+                        wakePending = false;
+            }
             if (!_wanted)
             {
                 // Sleep or a fast-startup shutdown may have cut the card's power and revived it.
-                if (slept && _cfg.CardOffBus)
+                if (wakePending && _cfg.CardOffBus)
                     Stop("Windows woke from sleep; checking the card again", giveBack: true, background: true);
+                wakePending = false;
                 RecheckReturnedWifi(WlanBackup.NativeInterfacePresent);
                 return;
             }
@@ -36,8 +59,9 @@ public sealed partial class Supervisor
                 // The launch gate owner is reconciling awdld; a missing endpoint is expected.
                 if (_stationModeEpoch == _wifiEpoch) return;
                 retained = _stationRetained && _cfg.Mode == NetMode.Off;
-                if (retained && (slept || !LiveStation()))
+                if (retained && (wakePending || !LiveStation()))
                 {
+                    wakePending = false;
                     Stop("retained station is no longer available", giveBack: true, background: true);
                     return;
                 }
@@ -51,8 +75,9 @@ public sealed partial class Supervisor
                 }
                 return;
             }
-            if (slept && State is RadioState.On or RadioState.Error && _launchGate.CurrentCount > 0)
+            if (wakePending && State is RadioState.On or RadioState.Error or RadioState.Starting && _launchGate.CurrentCount > 0)
             {
+                wakePending = false;
                 Say("Windows woke from sleep; restarting the radio");
                 _restarts = 0;
                 lock (_lock) { _probeFails = 0; _rejoinAsked = false; }
@@ -245,6 +270,7 @@ public sealed partial class Supervisor
 
     /* ----------------------------------------------------------- gateway probe */
 
+    StationDns? _stationDns;
     DateTime _probeAt = DateTime.MinValue, _connectedAt = DateTime.MaxValue, _scanStartedAt = DateTime.MinValue;
     System.Net.IPAddress? _probeGateway;
     DateTime _rejoinAt = DateTime.MinValue;
@@ -334,6 +360,7 @@ public sealed partial class Supervisor
             _gatewayAnswered = false;
             _probeFails = 0;
         }
+        (_stationDns ??= new StationDns(Say)).Check(adapter!, source, _connectedAt);
         var answered = false;
         for (int i = 0; i < 3 && !answered; i++)
             answered = await Task.Run(() => Icmp.Ping(source, gateway, 1000));
@@ -357,7 +384,7 @@ public sealed partial class Supervisor
                         _known.ConfirmConnection(station.Ssid, manual, DateTime.UtcNow);
                         if (manual) _pendingManualSuccess = null;
                         _stationRecorded = true;
-                        _failedAccessPoints.Remove((station.Ssid, station.Bssid.ToUpperInvariant()));
+                        _failedAccessPoints.Remove((station.Ssid, station.Bssid.ToUpperInvariant(), station.Channel));
                     }
             return;
         }

@@ -49,7 +49,7 @@ public sealed partial class Supervisor
         bool unicastKnown = u.Success && long.TryParse(u.Groups[1].Value, out var unicast) && SetUnicast(unicast);
         if (m.Success && long.TryParse(m.Groups[1].Value, out var data))
         {
-            if (data != _awdldRxData)
+            if (_awdldRxData >= 0 && data > _awdldRxData)
             {
                 _lastData = DateTime.UtcNow;
                 if (!unicastKnown) _lastUse = DateTime.UtcNow;
@@ -61,7 +61,7 @@ public sealed partial class Supervisor
     /// <summary>Takes awdld's unicast count, refreshing the last use when it moved.</summary>
     bool SetUnicast(long unicast)
     {
-        if (unicast != _awdldUnicastRx) _lastUse = DateTime.UtcNow;
+        if (_awdldUnicastRx >= 0 && unicast > _awdldUnicastRx) _lastUse = DateTime.UtcNow;
         _awdldUnicastRx = unicast;
         return true;
     }
@@ -97,9 +97,21 @@ public sealed partial class Supervisor
     // appeared (195 frames in flight, "done" frozen); nothing was sent again and the
     // phone could not connect until the user moved the radio by hand. A transmit that
     // stays stuck that long gets the radio restarted, at most every two minutes.
+    // That card stalls within seconds on 149 every time and never on 6, so a second
+    // stall on a 5 GHz channel goes to the start channel and stops following peers to
+    // 5 GHz until the service restarts or the user changes the channel setting.
     readonly TxStallDetector _txStall = new();
     DateTime _txStallRestartAt = DateTime.MinValue;
+    bool _avoid5GHz;
     static readonly TimeSpan TxStallCooldown = TimeSpan.FromMinutes(2);
+
+    /// <summary>The channel to restart on after a stall, or 0 to leave the radio alone.</summary>
+    internal static int TxStallChannel(int channel, int startChannel, int pinChannel, bool again)
+    {
+        if (channel == 0) channel = startChannel;
+        if (!again) return channel;
+        return pinChannel == 0 && channel > 14 && startChannel is > 0 and <= 14 ? startChannel : 0;
+    }
     static readonly System.Text.RegularExpressions.Regex TxStatsLine =
         new(@"^tx: (\d+) submitted, (\d+) done, (\d+) failed", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
@@ -125,10 +137,20 @@ public sealed partial class Supervisor
                 if (_wanted && generation == _launchGen && State == RadioState.On && _txStall.Observe(submitted, done, failed, now))
                 {
                     _txStall.Reset();
-                    if (now - _txStallRestartAt >= TxStallCooldown)
+                    var again = now - _txStallRestartAt < TxStallCooldown;
+                    restartOn = TxStallChannel(_channel, _cfg.StartChannel, _cfg.PinChannel, again);
+                    if (restartOn != 0) _txStallRestartAt = now;
+                    if (again && restartOn != 0)
                     {
-                        _txStallRestartAt = now;
-                        restartOn = _channel == 0 ? _cfg.StartChannel : _channel;
+                        _avoid5GHz = true;
+                        ++_moveGen;
+                        _peerChannel = 0;
+                        _cfg.PeerChannel = 0;
+                        SaveLearnedRadioSettings("transmit stall", _cfg.Save, Say);
+                        Say($"radio: transmit stalled again on channel {_channel}; staying on channel {restartOn}");
+                    }
+                    else if (!again)
+                    {
                         Say($"radio: transmit stalled: {submitted - done - failed} frames without a TX status for {TxStallDetector.Limit.TotalSeconds:0} s; restarting the radio");
                     }
                     else Say("radio: transmit stalled again within two minutes of a restart; leaving it");
@@ -201,7 +223,7 @@ public sealed partial class Supervisor
             var i = Array.IndexOf(parts, "addressed");
             if (i > 0 && long.TryParse(parts[i - 1], out var n))
             {
-                if (n != _rxToUs) { _lastData = DateTime.UtcNow; _lastUse = DateTime.UtcNow; }
+                if (n > _rxToUs) { _lastData = DateTime.UtcNow; _lastUse = DateTime.UtcNow; }
                 _rxToUs = n;
             }
             // "... N AWDL action frames": the peer still visits our channel (#122).
@@ -253,6 +275,7 @@ public sealed partial class Supervisor
                     {
                         if (_cfg.PinChannel != 0 || generation != _launchGen) break;
                         if (ch == 149) Saw149(name);
+                        if (_avoid5GHz) break;
                         if (_peerChannel != ch)
                         {
                             _peerChannel = ch;
@@ -352,16 +375,21 @@ public sealed partial class Supervisor
                     }
                     if (value == "connected")
                     {
+                        if (_wifi != "connected") _connectedAt = DateTime.UtcNow;
                         _wifiDownSince = DateTime.MaxValue;
                         _wifiError = "";
                         _mtkBackgroundScans = 0;
                     }
-                    else if (_wifi == "connected" || _wifiDownSince == DateTime.MaxValue) _wifiDownSince = DateTime.UtcNow;
+                    else
+                    {
+                        _connectedAt = DateTime.MaxValue;
+                        if (_wifi == "connected" || _wifiDownSince == DateTime.MaxValue) _wifiDownSince = DateTime.UtcNow;
+                    }
                     _wifi = value;
                     if (value == "failed" && _runningStation is { } failed && ReferenceEquals(failed, _net))
                     {
                         var now = DateTime.UtcNow;
-                        var key = (failed.Ssid, failed.Bssid.ToUpperInvariant());
+                        var key = (failed.Ssid, failed.Bssid.ToUpperInvariant(), failed.Channel);
                         if (failed.Bssid != "" && (!_failedAccessPoints.TryGetValue(key, out var until) || until <= now))
                             _failedAccessPoints[key] = now + WifiSelection.FailedApCooldown;
                         // Let the next background scan look at other SSIDs after

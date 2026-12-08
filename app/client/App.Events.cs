@@ -90,6 +90,7 @@ public sealed partial class App
     {
         "tkip-group" => L.T("wifi.unsupported.tkipGroup"),
         "24ghz-only" => L.T("wifi.unsupported.24ghzOnly"),
+        "enterprise" => L.T("wifi.unsupported.enterprise"),
         "no-ccmp" => L.T("wifi.unsupported.tkip"),
         "wep-or-wpa" => L.T("wifi.unsupported.wep"),
         _ => code,
@@ -190,12 +191,10 @@ public sealed partial class App
                 if (!string.IsNullOrEmpty(address)) d.Address = address;
                 d.Name = (string?)o["name"] ?? L.T("dev.apple");
                 d.Model = (string?)o["model"] ?? "";
-                if (d.Stale)
-                {
-                    d.ClearStale();
-                    if (d.Status == L.T("dev.staleWaiting")) d.Status = L.T("dev.ready");
-                }
+                var idle = d.Status == d.IdleStatus;
+                d.ClearStale();
                 d.Protocol = protocol;
+                if (idle) d.Status = d.IdleStatus;
                 // An ask may have arrived while this peer was not on the radar:
                 // move that placeholder's request here instead of showing it twice.
                 DeviceRoster.Adopt(Model.Devices, d);
@@ -379,7 +378,8 @@ public sealed partial class App
                                                         string.Equals(Path.GetFileNameWithoutExtension(m), stem, StringComparison.OrdinalIgnoreCase));
                     if (mov is not null && pairedMovies.Add(mov)) livePairs[n] = mov;
                 }
-                _ = HandleStoredAsync(id, from, folder, names, livePairs, pairedMovies, askIcon, hadRelay ? relayEnd : null);
+                var wireTimes = FileTimestamps.ParseStoredEventTimes(o["times"] as JsonObject);
+                _ = HandleStoredAsync(id, from, folder, names, livePairs, pairedMovies, askIcon, hadRelay ? relayEnd : null, wireTimes);
                 break;
             }
             case "lost":
@@ -465,7 +465,7 @@ public sealed partial class App
                                 if (d.State != shownState) return;
                                 d.State = "";
                                 d.Progress = 0;
-                                d.Status = L.T(d.Stale ? "dev.staleWaiting" : "dev.ready");
+                                d.Status = d.IdleStatus;
                             }));
                         }
                     }

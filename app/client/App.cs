@@ -116,17 +116,18 @@ public sealed partial class App : Application
         L.Use(Settings.Language);
         var snap = Array.IndexOf(_startArgs, "--snapshot");
         if (snap >= 0 && snap + 1 < _startArgs.Length) { Settings.ReadOnly = true; Snapshot(_startArgs[snap + 1]); return; }
-        if (_startArgs.Contains("--xiaomi-login"))
-        {
-            ApplyTheme();
-            var login = new XiaomiLyraLoginWindow();
-            MainWindow = login;
-            ShutdownMode = ShutdownMode.OnMainWindowClose;
-            login.Show();
-            return;
-        }
         if (_startArgs.Contains("--panel-selftest")) { ApplyTheme(); Shutdown(PanelLifecycleSelfTest.Run(this)); return; }
         if (_startArgs.Contains("--update-selftest")) { Shutdown(UpdateSourceSelfTest.Run()); return; }
+        DispatcherUnhandledException += (_, args) =>
+        {
+            EngineLog($"ui: unhandled dispatcher exception: {args.Exception}");
+            args.Handled = true;
+        };
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            EngineLog($"ui: unobserved task exception: {args.Exception.Flatten()}");
+            args.SetObserved();
+        };
         foreach (var rec in TransferHistory.Load()) Model.History.Add(rec);
         Shell.SetIdentity();
         Shell.Log = EngineLog;
@@ -219,6 +220,7 @@ public sealed partial class App : Application
         updates.Tick += (_, _) => { updates.Interval = TimeSpan.FromHours(6); _ = CheckForUpdate(false); };
         updates.Start();
         AttachDefaultDeviceSync();
+        FollowClashTun();
         _ = Task.Run(ListenForArgs);
         HandleArgs(_startArgs, fromStart: true);
         if (_startArgs.Contains("--xiaomi-setup"))
@@ -338,14 +340,78 @@ public sealed partial class App : Application
         _settings?.SyncXiaomiFromSettings();
     }
 
+    bool _clashLooking;
+
+    /// <summary>
+    /// At start and when addresses change: turns Clash TUN switching on once a Clash TUN
+    /// adapter is up, and starts the watcher again after an update stopped it.
+    /// </summary>
+    async void FollowClashTun()
+    {
+        if (_clashLooking || _quitting || !Modules.Managed) return;
+        if (Settings.ClashLink == ClashTun.Auto && !Modules.Listed(Modules.Clash))
+        {
+            _clashLooking = true; // once per run
+            if (!ClashTun.Start()) EngineLog("clash: could not start TUN switching");
+            return;
+        }
+        if (!ClashTun.MayTurnOn(Settings)) return;
+        _clashLooking = true;
+        var on = false;
+        try
+        {
+            await Task.Delay(2000); // address changes come in bursts while the adapter comes up
+            if (!await Task.Run(ClashTun.Present) || _quitting || !ClashTun.MayTurnOn(Settings)) return;
+            if (!ClashTun.Start()) { EngineLog("clash: TUN adapter found, but TUN switching could not start"); return; }
+            on = true;
+            Settings.ClashLink = ClashTun.Auto;
+            Modules.ClashAuto = true;
+            try { Settings.Save(); }
+            catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException) { EngineLog($"clash: could not save the setting: {e.Message}"); }
+            EngineLog("clash: TUN adapter found, TUN switching turned on");
+            _settings?.ClashTurnedOn();
+            Shell.DoneToast("clash", L.T("clash.autoTitle"), L.T("clash.autoBody"), null);
+        }
+        finally { _clashLooking = on; } // on: nothing left to look for in this run
+    }
+
     void OnQuickShareNetworkChanged(object? sender, EventArgs e)
     {
         Protocols.Get<QuickShareEngine>()?.RefreshNetwork();
         Dispatcher.BeginInvoke(() =>
         {
+            FollowClashTun();
             Protocols.Get(HuaweiShareEngine.Protocol)?.Apply(Settings);
             Protocols.Get(XiaomiShareEngine.Protocol)?.Apply(Settings);
+            RefreshModulesLater();
         });
+    }
+
+    System.Windows.Threading.DispatcherTimer? _moduleNetworkTimer;
+
+    /// <summary>
+    /// Third-party modules get the PC's address when they start: start the ones that
+    /// waited for a network, and restart the ones whose address changed. Address
+    /// changes come in bursts, and On-Demand mode takes Wi-Fi away for a transfer and
+    /// gives it back: wait until it is quiet and no transfer runs. A module whose
+    /// address is the same by then is left alone.
+    /// </summary>
+    void RefreshModulesLater()
+    {
+        if (_quitting || Plugins.Engines.Count == 0) return;
+        if (_moduleNetworkTimer is null)
+        {
+            _moduleNetworkTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+            _moduleNetworkTimer.Tick += (_, _) =>
+            {
+                if (!_quitting && HasActiveTransfer()) return; // check again in 2 s
+                _moduleNetworkTimer.Stop();
+                if (_quitting) return;
+                foreach (var module in Plugins.Engines) Protocols.Get(module.Protocol)?.Apply(Settings);
+            };
+        }
+        _moduleNetworkTimer.Stop();
+        _moduleNetworkTimer.Start();
     }
 
     public void SetRelay(bool on)
@@ -528,5 +594,17 @@ public sealed partial class App : Application
                 ShowWindow();
                 break;
         }
+    }
+
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        try { if (_tray is not null) { _tray.Visible = false; _tray.Dispose(); _tray = null; } } catch (Exception) { }
+        base.OnSessionEnding(e);
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        try { if (_tray is not null) { _tray.Visible = false; _tray.Dispose(); _tray = null; } } catch (Exception) { }
+        base.OnExit(e);
     }
 }

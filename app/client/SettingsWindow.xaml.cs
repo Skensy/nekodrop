@@ -76,6 +76,7 @@ public partial class SettingsWindow : Window
         (s.MediaFormat == "original" ? MediaOriginal : MediaCompatible).IsChecked = true;
         AutoConvertHeicBox.IsChecked = s.AutoConvertHeic;
         AutoCopyTextBox.IsChecked = s.AutoCopyReceivedText;
+        PreserveTimestampsBox.IsChecked = s.PreserveTimestamps;
         StartupBox.IsChecked = s.StartWithWindows;
         HotkeyBox.IsChecked = s.Hotkey;
         ShowSpeedBox.IsChecked = s.ShowTransferSpeed;
@@ -102,6 +103,11 @@ public partial class SettingsWindow : Window
         AppleIdUserAgentBox.Text = s.AppleIdUserAgent;
         AppleIdHeadersDefault.Text = L.F("aid.headersDefault", AppleIdSession.DefaultUserAgent, AppleIdSession.SuggestedClientInfo);
         MtaOnBox.IsChecked = s.MtaOn;
+        if (MtaEngine.NameTooShort(Environment.MachineName))
+        {
+            MtaShortName.Text = L.F("mta.shortName", Environment.MachineName);
+            MtaShortName.Visibility = Visibility.Visible;
+        }
         LocalSendOnBox.IsChecked = s.LocalSendOn;
         QuickShareOnBox.IsChecked = s.QuickShareOn;
         HuaweiShareOnBox.IsChecked = s.HuaweiShareOn;
@@ -592,6 +598,7 @@ public partial class SettingsWindow : Window
         s.MediaFormat = mediaFormat;
         s.AutoConvertHeic = AutoConvertHeicBox.IsChecked == true;
         s.AutoCopyReceivedText = AutoCopyTextBox.IsChecked == true;
+        s.PreserveTimestamps = PreserveTimestampsBox.IsChecked == true;
         s.StartWithWindows = StartupBox.IsChecked == true;
         var appleIdOn = AppleIdOnBox.IsChecked == true;
         var receive = appleIdOn && ReceiveContacts.IsChecked == true && AppleIdentity.Present ? "contacts" : "everyone";

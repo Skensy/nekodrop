@@ -42,6 +42,8 @@ public sealed class Settings
     public bool AutoConvertHeic { get; set; } = true;
     /// <summary>Automatically copy received plain-text AirDrop batches to the clipboard. Off by default.</summary>
     public bool AutoCopyReceivedText { get; set; } = false;
+    /// <summary>Preserve original creation, modification, and access timestamps when receiving and sending files. Off by default: received files then sort by arrival.</summary>
+    public bool PreserveTimestamps { get; set; } = false;
     /// <summary>Senders accepted without asking, by the name and model they give.</summary>
     public List<string> AlwaysAccept { get; set; } = [];
     /// <summary>The last senders that asked ("name|model", newest first), offered by Settings' Add (#45).</summary>
@@ -143,6 +145,11 @@ public sealed class Settings
     /// <summary>Installed third-party plugins the user turned off in the plugin store.</summary>
     public List<string> PluginsOff { get; set; } = [];
     /// <summary>
+    /// Clash TUN switching beyond modules.json: "auto" (nekodrop turned it on when it saw
+    /// a Clash TUN adapter), "off" (the user removed it; never turn it on again) or "".
+    /// </summary>
+    public string ClashLink { get; set; } = "";
+    /// <summary>
     /// Only read once: 2.7.4 kept the modules' own settings here. They now live in
     /// one file per module (ModuleSettings.cs) and this is emptied on first load.
     /// </summary>
@@ -183,10 +190,18 @@ public sealed class Settings
     /// <summary>Set by --snapshot and other offline renders: they change settings to draw a window and must not keep them.</summary>
     internal static bool ReadOnly { get; set; }
 
+    static readonly object SaveLock = new();
+
     public void Save()
     {
         if (ReadOnly) return;
-        Directory.CreateDirectory(Folder);
-        File.WriteAllText(FilePath, JsonSerializer.Serialize(this, Options));
+        var json = JsonSerializer.Serialize(this, Options);
+        lock (SaveLock)
+        {
+            Directory.CreateDirectory(Folder);
+            var tmp = FilePath + ".tmp";
+            File.WriteAllText(tmp, json);
+            File.Move(tmp, FilePath, true);
+        }
     }
 }
