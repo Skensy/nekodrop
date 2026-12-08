@@ -17,6 +17,10 @@
   <a href="../../../../releases/latest">ダウンロード</a> · <a href="../ARCHITECTURE.md">アーキテクチャ</a> · <a href="../COMPATIBILITY.md">対応カード一覧</a> · <a href="#wi-fi-カードを自分で対応させる">カードを対応させる</a> · <a href="../SPONSOR.md">ハードウェア補助</a> · <a href="../../CHANGELOG.md">変更履歴</a>
 </p>
 
+> [!NOTE]
+> **このフォークについて**：[Skensy/nekodrop](https://github.com/Skensy/nekodrop) は [zheznanohana/nekodrop](https://github.com/zheznanohana/nekodrop) の非公式フォークで、**Realtek RTL8822CE**（`10EC:C822`、ノート PC によくある Wi-Fi 5 カード）の実験的サポートを追加しています。オンデマンドモードでは実機で双方向の AirDrop を確認済み、5 GHz での Wi-Fi 同時接続は実験的です。インストーラーはこのフォークの [Releases](../../../../releases/latest) から入手してください。詳細は [docs/RTL8822CE.md](../RTL8822CE.md)。このフォークは本家の作者とは無関係です。問題はこちらに報告してください。
+
+
 <p align="center">
   <a href="#コミュニティ"><img alt="QQ Group 1137780084" src="https://img.shields.io/badge/QQ%20Group-1137780084-12b7f5?logo=qq&logoColor=white"></a>
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078d4">
@@ -105,6 +109,7 @@ Intel AX211（`v2.4.1+`、AX210 ファミリ A-MPDU 修正後）：PC → iPhone
 | **Realtek** | `devourer` | RTL8852CE | オンデマンド | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
 | **Realtek** | `rtw89radio` | [RTL8922AE（`10EC:8922`、Wi-Fi 7）](../RTL8922AE.md) | オンデマンドのみ | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>実測 22–33 MB/s</sub> |
 | **Realtek** | `devourer` | RTL8852BE（`10EC:B852` / `B85B`） | オンデマンド | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>1 台で実測、双方向 32–40 MB/s</sub> |
+| **Realtek** | `devourer` | [RTL8822CE（`10EC:C822`、Wi-Fi 5）](../RTL8822CE.md)（このフォーク） | オンデマンド / 5 GHz 同時接続（実験的） | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>1 台で双方向 AirDrop を確認、速度は未計測</sub> |
 | その他 | — | Qualcomm、Broadcom、Intel BE211、旧 Intel 9260 / 9560（第8–9世代）、USB アダプタ | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
 
 > **昇格と降格：** 該当基準を満たす実機診断レポートと速度計測を提出すれば昇格（Bronze → Silver → Gold → Platinum → Diamond）します。深刻なリグレッションが長期未修正の場合は降格されることがあります。

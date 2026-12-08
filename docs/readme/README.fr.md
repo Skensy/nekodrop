@@ -17,6 +17,10 @@
   <a href="../../../../releases/latest">Télécharger</a> · <a href="../ARCHITECTURE.md">Architecture</a> · <a href="../COMPATIBILITY.md">Compatibilité cartes</a> · <a href="#adapter-votre-carte-wi-fi">Adapter votre carte Wi-Fi</a> · <a href="../SPONSOR.md">Aide matérielle</a> · <a href="../../CHANGELOG.md">Journal des modifications</a>
 </p>
 
+> [!NOTE]
+> **À propos de ce fork :** [Skensy/nekodrop](https://github.com/Skensy/nekodrop) est un fork non officiel de [zheznanohana/nekodrop](https://github.com/zheznanohana/nekodrop) qui ajoute la prise en charge expérimentale de la **Realtek RTL8822CE** (`10EC:C822`, une carte Wi-Fi 5 courante sur les portables) : AirDrop fonctionne dans les deux sens sur du vrai matériel en mode À la demande, et le Wi-Fi simultané en 5 GHz est expérimental. Téléchargez l'installateur depuis les [Releases](../../../../releases/latest) de ce fork ; détails dans [docs/RTL8822CE.md](../RTL8822CE.md). Ce fork n'est pas lié à l'auteur d'origine : signalez les problèmes ici.
+
+
 <p align="center">
   <a href="#communauté"><img alt="QQ Group 1137780084" src="https://img.shields.io/badge/QQ%20Group-1137780084-12b7f5?logo=qq&logoColor=white"></a>
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078d4">
@@ -105,6 +109,7 @@ Utilise la carte Wi-Fi PCIe / CNVi intégrée de votre PC portable ou fixe — a
 | **Realtek** | `devourer` | RTL8852CE | À la demande | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
 | **Realtek** | `rtw89radio` | [RTL8922AE (`10EC:8922`, Wi-Fi 7)](../RTL8922AE.md) | À la demande uniquement | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>Mesuré 22–33 Mo/s</sub> |
 | **Realtek** | `devourer` | RTL8852BE (`10EC:B852` / `B85B`) | À la demande | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Testé sur un PC, 32–40 Mo/s dans les deux sens</sub> |
+| **Realtek** | `devourer` | [RTL8822CE (`10EC:C822`, Wi-Fi 5)](../RTL8822CE.md) (ce fork) | À la demande / simultané 5 GHz (expérimental) | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>AirDrop dans les deux sens sur un PC ; débit non mesuré</sub> |
 | Autres | — | Qualcomm, Broadcom, Intel BE211, anciens Intel 9260 / 9560 (8e–9e gén.), adaptateurs USB | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
 
 > **Promotion et rétrogradation :** Toute carte progresse (Bronze → Silver → Gold → Platinum → Diamond) dès que des rapports de diagnostic et mesures réelles répondent aux critères ; les cartes présentant des régressions graves non maintenues peuvent être rétrogradées.

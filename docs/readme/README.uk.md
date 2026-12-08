@@ -17,6 +17,10 @@
   <a href="../../../../releases/latest">Завантажити</a> · <a href="../ARCHITECTURE.md">Архітектура</a> · <a href="../COMPATIBILITY.md">Сумісність карт</a> · <a href="#адаптація-вашої-wi-fi-карти">Адаптувати карту</a> · <a href="../SPONSOR.md">Субсидії на залізо</a> · <a href="../../CHANGELOG.md">Історія змін</a>
 </p>
 
+> [!NOTE]
+> **Про цей форк:** [Skensy/nekodrop](https://github.com/Skensy/nekodrop) — неофіційний форк [zheznanohana/nekodrop](https://github.com/zheznanohana/nekodrop) з експериментальною підтримкою **Realtek RTL8822CE** (`10EC:C822`, поширена карта Wi-Fi 5 у ноутбуках): у режимі «За запитом» AirDrop працює в обидва боки на реальному обладнанні, одночасний Wi-Fi на 5 ГГц — експериментальний. Інсталятор завантажуйте з [Releases](../../../../releases/latest) цього форку; подробиці в [docs/RTL8822CE.md](../RTL8822CE.md). Форк не пов'язаний з автором оригінального проєкту: повідомляйте про проблеми тут.
+
+
 <p align="center">
   <a href="#спільнота"><img alt="QQ Group 1137780084" src="https://img.shields.io/badge/QQ%20Group-1137780084-12b7f5?logo=qq&logoColor=white"></a>
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078d4">
@@ -105,6 +109,7 @@ Intel AX211 (`v2.4.1+`, після виправлення A-MPDU сімейст�
 | **Realtek** | `devourer` | RTL8852CE | За запитом | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
 | **Realtek** | `rtw89radio` | [RTL8922AE (`10EC:8922`, Wi-Fi 7)](../RTL8922AE.md) | Лише за запитом | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>Виміряно 22–33 МБ/с</sub> |
 | **Realtek** | `devourer` | RTL8852BE (`10EC:B852` / `B85B`) | За запитом | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Перевірено на одному ПК, 32–40 МБ/с в обидва боки</sub> |
+| **Realtek** | `devourer` | [RTL8822CE (`10EC:C822`, Wi-Fi 5)](../RTL8822CE.md) (цей форк) | За запитом / одночасно на 5 ГГц (експериментально) | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>AirDrop в обидва боки на одному ПК; швидкість не виміряна</sub> |
 | Інші | — | Qualcomm, Broadcom, Intel BE211, старі Intel 9260 / 9560 (8–9 пок.), USB-адаптери | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
 
 > **Підвищення та пониження:** Карта підвищується у рівні (Bronze → Silver → Gold → Platinum → Diamond) після підтвердження діагностичним звітом та вимірами швидкості; у разі серйозних невиправлених регресій рівень може бути знижено.

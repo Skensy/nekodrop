@@ -17,6 +17,10 @@
   <a href="../../../../releases/latest">下載</a> · <a href="../ARCHITECTURE.zh-CN.md">全景架構</a> · <a href="../COMPATIBILITY.zh-CN.md">網卡相容性</a> · <a href="#自助適配網卡">自助適配網卡</a> · <a href="../SPONSOR.zh-CN.md">硬體補貼計畫</a> · <a href="../../CHANGELOG.md">更新日誌</a>
 </p>
 
+> [!NOTE]
+> **關於此分支**：[Skensy/nekodrop](https://github.com/Skensy/nekodrop) 是 [zheznanohana/nekodrop](https://github.com/zheznanohana/nekodrop) 的非官方分支，在上游基礎上加入了 **Realtek RTL8822CE**（`10EC:C822`，常見於筆電的 Wi-Fi 5 網卡）的實驗性支援：按需模式已在實機上雙向收發 AirDrop，5 GHz 同時連 Wi-Fi 為實驗性。請從本分支的 [Releases](../../../../releases/latest) 下載安裝包，詳情見 [docs/RTL8822CE.md](../RTL8822CE.md)。本分支與上游作者無關，問題請在本分支回報。
+
+
 <p align="center">
   <a href="#交流群"><img alt="QQ群 1137780084" src="https://img.shields.io/badge/QQ%E7%BE%A4-1137780084-12b7f5?logo=qq&logoColor=white"></a>
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078d4">
@@ -105,6 +109,7 @@ Intel AX211（`v2.4.1+`，AX210 家族 A-MPDU 聚合修復後）電腦 → iPhon
 | **Realtek** | `devourer` | RTL8852CE | 按需接管 | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
 | **Realtek** | `rtw89radio` | [RTL8922AE（`10EC:8922`，Wi-Fi 7）](../RTL8922AE.md) | 僅按需接管 | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>實測 22–33 MB/s</sub> |
 | **Realtek** | `devourer` | RTL8852BE（`10EC:B852` / `B85B`） | 按需接管 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>單機實測，雙向 32–40 MB/s</sub> |
+| **Realtek** | `devourer` | [RTL8822CE（`10EC:C822`，Wi-Fi 5）](../RTL8822CE.md)（本分支） | 按需接管 / 5 GHz 同時連 Wi-Fi（實驗性） | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>單機實測雙向 AirDrop，速度未測</sub> |
 | 其他 | — | 高通 Qualcomm、博通 Broadcom、Intel BE211、舊款 Intel 9260 / 9560（8–9 代平台）、USB 網卡 | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
 
 > **晉級與降級**：任一型號在提交對應標準的實機診斷報告與測速紀錄後即可晉級（Bronze → Silver → Gold → Platinum → Diamond）；若出現嚴重退化且長期無人維護，將降回對應等級。

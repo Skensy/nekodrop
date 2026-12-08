@@ -17,6 +17,10 @@
   <a href="../../../../releases/latest">다운로드</a> · <a href="../ARCHITECTURE.md">아키텍처</a> · <a href="../COMPATIBILITY.md">지원 카드</a> · <a href="#wi-fi-카드-직접-지원-추가">카드 직접 추가</a> · <a href="../SPONSOR.md">하드웨어 지원금</a> · <a href="../../CHANGELOG.md">변경 기록</a>
 </p>
 
+> [!NOTE]
+> **이 포크에 대하여**: [Skensy/nekodrop](https://github.com/Skensy/nekodrop)은 [zheznanohana/nekodrop](https://github.com/zheznanohana/nekodrop)의 비공식 포크로, **Realtek RTL8822CE**(`10EC:C822`, 노트북에 흔한 Wi-Fi 5 카드)에 대한 실험적 지원을 추가합니다. 온디맨드 모드에서는 실제 기기에서 양방향 AirDrop이 확인되었고, 5 GHz Wi-Fi 동시 연결은 실험적입니다. 설치 파일은 이 포크의 [Releases](../../../../releases/latest)에서 받으세요. 자세한 내용은 [docs/RTL8822CE.md](../RTL8822CE.md)를 참고하세요. 이 포크는 원작자와 관계가 없으므로 문제는 여기에 알려 주세요.
+
+
 <p align="center">
   <a href="#커뮤니티"><img alt="QQ Group 1137780084" src="https://img.shields.io/badge/QQ%20Group-1137780084-12b7f5?logo=qq&logoColor=white"></a>
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078d4">
@@ -105,6 +109,7 @@ Intel AX211(`v2.4.1+`, AX210 계열 A-MPDU 수정 이후): PC → iPhone 커뮤�
 | **Realtek** | `devourer` | RTL8852CE | 온디맨드 | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
 | **Realtek** | `rtw89radio` | [RTL8922AE(`10EC:8922`, Wi-Fi 7)](../RTL8922AE.md) | 온디맨드 전용 | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>실측 22–33 MB/s</sub> |
 | **Realtek** | `devourer` | RTL8852BE(`10EC:B852` / `B85B`) | 온디맨드 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>PC 1대 실측, 양방향 32–40 MB/s</sub> |
+| **Realtek** | `devourer` | [RTL8822CE(`10EC:C822`, Wi-Fi 5)](../RTL8822CE.md)(이 포크) | 온디맨드 / 5 GHz 동시 연결(실험적) | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>PC 1대에서 양방향 AirDrop 확인, 속도 미측정</sub> |
 | 기타 | — | Qualcomm, Broadcom, Intel BE211, 구형 Intel 9260 / 9560(8–9세대), USB 어댑터 | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
 
 > **승급 및 강등:** 실기기 진단 보고서와 기준 속도 측정 기록을 제출하면 티어가 승급되며(Bronze → Silver → Gold → Platinum → Diamond), 심각한 회귀가 장기간 방치되면 강등될 수 있습니다.

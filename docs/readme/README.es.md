@@ -17,6 +17,10 @@
   <a href="../../../../releases/latest">Descargar</a> · <a href="../ARCHITECTURE.md">Arquitectura</a> · <a href="../COMPATIBILITY.md">Tarjetas compatibles</a> · <a href="#adaptar-tu-tarjeta-wi-fi">Adaptar tu tarjeta Wi-Fi</a> · <a href="../SPONSOR.md">Ayuda de hardware</a> · <a href="../../CHANGELOG.md">Cambios</a>
 </p>
 
+> [!NOTE]
+> **Sobre este fork:** [Skensy/nekodrop](https://github.com/Skensy/nekodrop) es un fork no oficial de [zheznanohana/nekodrop](https://github.com/zheznanohana/nekodrop) que añade compatibilidad experimental con la **Realtek RTL8822CE** (`10EC:C822`, una tarjeta Wi-Fi 5 habitual en portátiles): AirDrop funciona en ambos sentidos en hardware real en modo Bajo demanda, y el Wi-Fi simultáneo en 5 GHz es experimental. Descarga el instalador desde las [Releases](../../../../releases/latest) de este fork; detalles en [docs/RTL8822CE.md](../RTL8822CE.md). Este fork no está vinculado al autor original: informa de los problemas aquí.
+
+
 <p align="center">
   <a href="#comunidad"><img alt="QQ Group 1137780084" src="https://img.shields.io/badge/QQ%20Group-1137780084-12b7f5?logo=qq&logoColor=white"></a>
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078d4">
@@ -105,6 +109,7 @@ Usa la tarjeta PCIe / CNVi integrada en tu portátil o PC — sin adaptador USB 
 | **Realtek** | `devourer` | RTL8852CE | Bajo demanda | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
 | **Realtek** | `rtw89radio` | [RTL8922AE (`10EC:8922`, Wi-Fi 7)](../RTL8922AE.md) | Solo bajo demanda | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>Medido 22–33 MB/s</sub> |
 | **Realtek** | `devourer` | RTL8852BE (`10EC:B852` / `B85B`) | Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Probado en un PC, 32–40 MB/s en ambos sentidos</sub> |
+| **Realtek** | `devourer` | [RTL8822CE (`10EC:C822`, Wi-Fi 5)](../RTL8822CE.md) (este fork) | Bajo demanda / simultáneo 5 GHz (experimental) | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>AirDrop en ambos sentidos en un PC; velocidad sin medir</sub> |
 | Otras | — | Qualcomm, Broadcom, Intel BE211, Intel 9260 / 9560 antiguos (8.ª–9.ª gen.), USB | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
 
 > **Ascenso y descenso:** Cualquier tarjeta sube de nivel (Bronze → Silver → Gold → Platinum → Diamond) al verificarse con informes de diagnóstico y pruebas de velocidad reales; las regresiones graves sin mantenimiento pueden bajarla de nivel.
