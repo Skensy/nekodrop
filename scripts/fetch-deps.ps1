@@ -169,7 +169,9 @@ if (-not $kit) {
   $wdk = Join-Path $tp 'wdk-nuget'
   if (-not (Test-Path "$wdk\wdk\c")) {
     New-Item -ItemType Directory -Force $wdk | Out-Null
-    Get-File 'https://www.nuget.org/api/v2/package/Microsoft.Windows.WDK.x64/10.0.26100.6584' "$wdk\wdk.nupkg" $null
+    # Pinned from a copy whose Microsoft author and nuget.org repository signatures
+    # passed `dotnet nuget verify --all`.
+    Get-File 'https://www.nuget.org/api/v2/package/Microsoft.Windows.WDK.x64/10.0.26100.6584' "$wdk\wdk.nupkg" 'C393D03DFB640B5C92F546B32F6770EF68CD3AAF691956E7D66D8E2C28A1B55E'
     Copy-Item "$wdk\wdk.nupkg" "$wdk\wdk.zip"
     Expand-Archive "$wdk\wdk.zip" "$wdk\wdk" -Force
     Remove-Item "$wdk\wdk.zip"
