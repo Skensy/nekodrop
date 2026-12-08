@@ -132,6 +132,16 @@ static class ModeTransitionSelfTest
               !Noop(NetMode.Concurrent, effective: NetMode.OnDemand),
               "a stored mode or an effective fallback that differs from the request is not a no-op");
 
+        var watchdogLog = new List<string>();
+        int rounds = 0;
+        Func<Task> throwingRound = async () => { rounds++; await Task.Yield(); throw new IOException("service.json busy"); };
+        Supervisor.GuardedRound(throwingRound, watchdogLog.Add).GetAwaiter().GetResult();
+        Supervisor.GuardedRound(throwingRound, watchdogLog.Add).GetAwaiter().GetResult();
+        Check(rounds == 2 && watchdogLog.Count == 2 && watchdogLog[0].Contains("service.json busy"),
+              "a watchdog round that throws is logged and the next round still runs");
+        Supervisor.GuardedRound(() => throw new InvalidOperationException("sync"), watchdogLog.Add).GetAwaiter().GetResult();
+        Check(watchdogLog.Count == 3, "a round that throws before its first await is caught too");
+
         Check(ControlPipe.ParseMode("concurrent") == NetMode.Concurrent && ControlPipe.ParseMode("OnDemand") == NetMode.OnDemand &&
               ControlPipe.ParseMode("off") == NetMode.Off,
               "the pipe takes the three mode names in any case");

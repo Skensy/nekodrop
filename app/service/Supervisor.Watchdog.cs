@@ -11,9 +11,12 @@ public sealed partial class Supervisor
     async Task Watchdog(CancellationToken ct)
     {
         var lastRound = DateTime.UtcNow;
-        while (!ct.IsCancellationRequested)
+        // One round of checks. Every exit used to be a `continue` of the loop below; a
+        // throw from any of them (a failed service.json save, a synchronous hand-back)
+        // ended this task for good, unseen, and with it idle hand-backs, daemon restarts
+        // and the gateway probe. GuardedRound logs it and the next round runs.
+        async Task Round()
         {
-            await Task.Delay(2000, ct).ContinueWith(_ => { });
             // A 2 s wait that took far longer: Windows slept. The card lost its
             // firmware state while the radio process kept its view of the link,
             // so Wi-Fi and AirDrop stayed dead after waking: start the radio again.
@@ -25,18 +28,18 @@ public sealed partial class Supervisor
                 if (slept && _cfg.CardOffBus)
                     Stop("Windows woke from sleep; checking the card again", giveBack: true, background: true);
                 RecheckReturnedWifi(WlanBackup.NativeInterfacePresent);
-                continue;
+                return;
             }
             bool retained;
             lock (_lock)
             {
                 // The launch gate owner is reconciling awdld; a missing endpoint is expected.
-                if (_stationModeEpoch == _wifiEpoch) continue;
+                if (_stationModeEpoch == _wifiEpoch) return;
                 retained = _stationRetained && _cfg.Mode == NetMode.Off;
                 if (retained && (slept || !LiveStation()))
                 {
                     Stop("retained station is no longer available", giveBack: true, background: true);
-                    continue;
+                    return;
                 }
             }
             if (retained)
@@ -46,7 +49,7 @@ public sealed partial class Supervisor
                     _probeAt = DateTime.UtcNow;
                     try { await ProbeGateway(); } catch (Exception e) { Say("gateway probe: " + e.Message); }
                 }
-                continue;
+                return;
             }
             if (slept && State is RadioState.On or RadioState.Error && _launchGate.CurrentCount > 0)
             {
@@ -54,7 +57,7 @@ public sealed partial class Supervisor
                 _restarts = 0;
                 lock (_lock) { _probeFails = 0; _rejoinAsked = false; }
                 Relaunch(_channel == 0 ? _cfg.StartChannel : _channel);
-                continue;
+                return;
             }
             // Snapshots: Relaunch swaps the processes on another thread (Codex review #11).
             var radio = _radio;
@@ -87,7 +90,7 @@ public sealed partial class Supervisor
                         _detail = "The Wi-Fi firmware stopped during startup. Select Retry to try again.";
                     }
                     Publish();
-                    continue;
+                    return;
                 }
                 // Off the PCIe bus (#338): seven more starts could not bring it back, and
                 // the vendor's driver froze Windows on it. Only a power cut helps.
@@ -100,7 +103,7 @@ public sealed partial class Supervisor
                         _cfg.Save();
                     }
                     Stop("the card is off the PCIe bus", giveBack: true);
-                    continue;
+                    return;
                 }
                 // Out of contiguous DMA memory (#30): six restarts 2.7 s apart all failed
                 // the same way, while a start 16 s or 90 s later worked. Back off 5, 10, 20,
@@ -119,9 +122,9 @@ public sealed partial class Supervisor
                         var wait = TimeSpan.FromSeconds(Math.Min(30, 5 << _restarts));
                         _retryAt = DateTime.UtcNow + wait;
                         Say($"the radio found no contiguous DMA memory; trying again in {wait.TotalSeconds:0} s");
-                        continue;
+                        return;
                     }
-                    if (DateTime.UtcNow < _retryAt) continue;
+                    if (DateTime.UtcNow < _retryAt) return;
                 }
                 _retryAt = DateTime.MinValue;
                 if (++_restarts > 5)
@@ -131,7 +134,7 @@ public sealed partial class Supervisor
                     Stop("too many failures", giveBack: true);
                     lock (_lock) { State = RadioState.Error; _detail = "the radio keeps failing"; }
                     Publish();
-                    continue;
+                    return;
                 }
                 Say(startStuck ? "the radio never became ready; restarting" : "a daemon stopped; restarting");
                 Relaunch(_channel == 0 ? _cfg.StartChannel : _channel);
@@ -169,7 +172,7 @@ public sealed partial class Supervisor
                     var quickHandBack = quick && _cfg.QuickReleaseOnDemand;
                     _passiveWake.BeginHandBack(Stopwatch.GetTimestamp(), quickHandBack);
                     Stop(quickHandBack ? "transfer done (quick release)" : "idle", giveBack: true, background: true);
-                    continue;
+                    return;
                 }
             }
             bool quietFallback;
@@ -193,7 +196,7 @@ public sealed partial class Supervisor
                         Say($"channel 44: no AWDL frame for {silence.TotalSeconds:0} s; back to 149, which every peer visits (#186)");
                     });
                 });
-                if (moved) continue;
+                if (moved) return;
             }
             if (DateTime.UtcNow - _probeAt >= TimeSpan.FromSeconds(15))
             {
@@ -201,6 +204,20 @@ public sealed partial class Supervisor
                 try { await ProbeGateway(); } catch (Exception e) { Say("gateway probe: " + e.Message); }
             }
         }
+
+        while (!ct.IsCancellationRequested)
+        {
+            await Task.Delay(2000, ct).ContinueWith(_ => { });
+            if (ct.IsCancellationRequested) break;
+            await GuardedRound(Round, Say);
+        }
+    }
+
+    /// <summary>Runs one watchdog round; a throw is logged instead of ending the watchdog.</summary>
+    internal static async Task GuardedRound(Func<Task> round, Action<string> log)
+    {
+        try { await round(); }
+        catch (Exception e) { log($"watchdog: {e.GetType().Name}: {e.Message}; carrying on"); }
     }
 
     void RecheckReturnedWifi(Func<string, bool> interfacePresent)
