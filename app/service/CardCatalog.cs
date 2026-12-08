@@ -142,10 +142,10 @@ public static class CardCatalog
             ProxyInf, ProxyService, ProxyProvider, ["Realtek"], Active: true),
         // Realtek RTL8822CE (Wi-Fi 5): experimental, the same daemon on devourer's
         // Jaguar3 HAL over the 88xx PCIe rings (scripts/patches/devourer-rtl8822ce.patch);
-        // on demand, 64 KiB BAR2. Its radio has a 5 GHz-only station for Concurrent
-        // mode (rtlradio/, docs/RTL8822CE.md), off here until it passes on the card.
+        // 64 KiB BAR2. Concurrent mode (experimental): its radio runs a 5 GHz-only
+        // station beside AWDL (rtlradio/, docs/RTL8822CE.md); On-Demand stays available.
         new AdapterProfile("10EC", "C822", "Realtek", "RTL8822CE (experimental)", ChipKind.Rtl8852,
-            new AdapterCapabilities(false, false, false, false, 0x10000, StationOn24GHz: false),
+            new AdapterCapabilities(true, false, false, false, 0x10000, StationOn24GHz: false),
             ProxyInf, ProxyService, ProxyProvider, ["Realtek"], Active: true),
         // Built-in Realtek RTL8922AE (rtw89radio/, nekodrop-radio-rtw89.exe):
         // AWDL monitor and inject only (on-demand), 1 MiB BAR0.
@@ -460,9 +460,11 @@ public static class CardCatalog
             Check(Classify(rtl22) == r22, "10EC:C822 Classify and MatchActive disagree");
             Check(r22.HardwareId == @"PCI\VEN_10EC&DEV_C822" && r22.VendorName == "Realtek" &&
                   r22.FamilyName == "RTL8822CE (experimental)" && r22.Chip == ChipKind.Rtl8852, "10EC:C822 ID/vendor/family/backend");
-            Check(!r22.Capabilities.SupportsConcurrentWifi && !r22.Capabilities.SupportsKernelDriver &&
+            Check(r22.Capabilities.SupportsConcurrentWifi && !r22.Capabilities.SupportsKernelDriver &&
+                  !r22.Capabilities.SupportsFastSend && !r22.Capabilities.SupportsAggregate &&
                   r22.Capabilities.MinBarBytes == 0x10000 && !r22.Capabilities.StationOn24GHz, "10EC:C822 capabilities");
-            Check(EffectiveMode(NetMode.Concurrent, r22.Capabilities) == NetMode.OnDemand, "10EC:C822 Concurrent not forced to OnDemand");
+            Check(EffectiveMode(NetMode.Concurrent, r22.Capabilities) == NetMode.Concurrent &&
+                  EffectiveMode(NetMode.OnDemand, r22.Capabilities) == NetMode.OnDemand, "10EC:C822 must keep both Concurrent and On-Demand");
         }
 
         // Radio launch planning for Intel (Iwx) and Realtek (Devourer).
@@ -553,14 +555,17 @@ public static class CardCatalog
         }
         if (MatchActive(rtl22) is { } r22Station)
         {
-            // The RTL8822CE's station: --sta-config only once the catalog claims Concurrent mode.
+            // The RTL8822CE's station: --sta-config only where the catalog claims Concurrent mode.
             Check(SameLaunch(BuildRadioLaunch(r22Station, 149, false, "", @"C:\run\sta.conf", false, false),
-                             "nekodrop-radio-rtl.exe", "149", "--width", "80"),
-                  "Devourer RTL8822CE must not get --sta-config while it runs on demand");
-            var concurrent22 = r22Station with { Capabilities = r22Station.Capabilities with { SupportsConcurrentWifi = true } };
-            Check(SameLaunch(BuildRadioLaunch(concurrent22, 149, false, "", @"C:\run\sta.conf", false, false),
                              "nekodrop-radio-rtl.exe", "149", "--width", "80", "--sta-config", @"C:\run\sta.conf"),
                   "Devourer RTL8822CE in Concurrent mode must get --sta-config");
+            Check(SameLaunch(BuildRadioLaunch(r22Station, 149, false, "", null, false, false),
+                             "nekodrop-radio-rtl.exe", "149", "--width", "80"),
+                  "Devourer RTL8822CE on demand (no station config) launch args");
+            var onDemand22 = r22Station with { Capabilities = r22Station.Capabilities with { SupportsConcurrentWifi = false } };
+            Check(SameLaunch(BuildRadioLaunch(onDemand22, 149, false, "", @"C:\run\sta.conf", false, false),
+                             "nekodrop-radio-rtl.exe", "149", "--width", "80"),
+                  "A Realtek card without Concurrent mode must not get --sta-config");
         }
 
         // Built-in Realtek RTL8922AE (10EC:8922): active, Rtw89 backend, forced to on demand, 1 MiB BAR.

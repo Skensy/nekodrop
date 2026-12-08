@@ -1,9 +1,10 @@
 # Realtek RTL8822CE (`10EC:C822`): experimental
 
 The RTL8822CE is the PCIe RTL8822C, the Wi-Fi 5 2T2R chip in many laptops
-(often with Bluetooth on the same module). nekodrop drives it **on demand**:
-Windows keeps the card for ordinary Wi-Fi, and nekodrop takes it only while
-AirDrop runs, then hands it back.
+(often with Bluetooth on the same module). nekodrop drives it **on demand**
+(Windows keeps the card for ordinary Wi-Fi, and nekodrop takes it only while
+AirDrop runs, then hands it back) or, experimentally, in **Concurrent** mode
+(nekodrop keeps the card and joins a 5 GHz network beside AirDrop).
 
 ## How it is driven
 
@@ -28,8 +29,8 @@ the RTL8822CE added by `scripts/patches/devourer-rtl8822ce.patch`, which
 ## Limits
 
 - Wi-Fi 5 (HT/VHT, 20/40/80 MHz); no HE.
-- On demand only for now: the Concurrent-mode station (below) is built into
-  the radio but off in the catalog until it passes on the card.
+- Concurrent mode is experimental, 5 GHz networks only, and the station is
+  not yet confirmed on the card (below); On-Demand stays available.
 - TX is synchronous (one frame in flight per ring); expect lower throughput
   than the RTL8852 cards until it is measured and tuned.
 - The module's Bluetooth shares the antenna; the 8822C coex firmware may
@@ -56,9 +57,11 @@ administrator, or reboot. Either way, attach the report from
 ## Concurrent mode (Wi-Fi beside AirDrop)
 
 Goal: Windows keeps its internet through nekodrop while AirDrop runs, as on
-the Intel and MediaTek cards (and as macOS does). Status: **implemented in
-the radio, off in the catalog** until the hardware test below passes; the
-card stays On-Demand meanwhile.
+the Intel and MediaTek cards (and as macOS does). Status: **on in the
+catalog, experimental**. The channel moves passed on the card; the station
+itself (join, data, AirDrop alongside) was installed without the station
+test, at the card owner's request, and is confirmed by use. On-Demand stays
+available as the fallback.
 
 ### What the contract asks
 
@@ -98,7 +101,7 @@ The station joins **5 GHz networks only**, like the MT7902: AWDL runs on
 
 ### What only the card can tell
 
-These are the reasons the catalog stays On-Demand until a test run:
+These are what only the card can confirm:
 
 1. **Port-1 acknowledgements.** rtw88 runs a station on port 1 beside
    another interface, but devourer's monitor configuration (RCR, the ACK
@@ -140,12 +143,12 @@ pre-existing matter of the on-demand bring-up and unchanged here.
   and adds the station to winawdl's radio (`--sta-config`, `--test-switch N`,
   `--run-for S`); `scripts/build-radio-rtl.ps1` runs both and the test.
 - The service passes `--sta-config` to a Realtek radio only when the card's
-  catalog entry has `SupportsConcurrentWifi`, so today's launches are
-  unchanged (`--dump-radio-launches` is byte-identical).
+  catalog entry has `SupportsConcurrentWifi`: in `--dump-radio-launches`
+  only the `10EC:C822` launches change.
 
-Turning it on, once the test below passes, is one line in
-`app/service/CardCatalog.cs` (the `10EC:C822` capabilities' first field)
-and its self-test check.
+It is on through one field in `app/service/CardCatalog.cs` (the `10EC:C822`
+capabilities' first) and its self-test checks; setting it back to false
+returns the card to On-Demand only.
 
 ### Hardware test plan
 
@@ -178,8 +181,8 @@ tethering at hand, and make a restore point first.
 6. **The card comes back.** The log ends `given back to <Realtek INF>`;
    Windows Wi-Fi reconnects on its own.
 
-If steps 4 and 5 pass, enable Concurrent in a test build (see "Where it
-lives"), install it, choose **Concurrent** in nekodrop, and check:
+With a build that has Concurrent on (this one), choose **Concurrent** in
+nekodrop and check:
 
 7. Windows keeps internet through the `nekodrop` adapter while AirDrop is
    open (a speed test, a video call); the Wi-Fi list in nekodrop shows

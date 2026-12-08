@@ -120,7 +120,7 @@ $WifiKinds = @{
   'supported-mt7925' = @('supported by nekodrop (5 GHz Wi-Fi beside AirDrop, or on-demand; built-in MediaTek MT7925 backend)', 'Joins 5 GHz Wi-Fi beside AirDrop, or runs on demand while Windows keeps Wi-Fi.')
   'supported-mt7927' = @('supported by nekodrop (experimental, on-demand AirDrop; built-in MediaTek MT7927 backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers. Please post a diagnostic report in an issue whether it works or not.')
   'supported-rtl' = @('supported by nekodrop (on-demand AirDrop, built-in RTL8852BE/RTL8852CE backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
-  'supported-rtl8822' = @('supported by nekodrop (experimental, on-demand AirDrop; built-in Realtek backend on the Jaguar3 HAL)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers. Please post a diagnostic report in an issue whether it works or not.')
+  'supported-rtl8822' = @('supported by nekodrop (experimental, Concurrent Wi-Fi beside AirDrop on 5 GHz or on-demand; built-in Realtek backend on the Jaguar3 HAL)', 'Joins a 5 GHz network beside AirDrop, or runs on demand while Windows keeps Wi-Fi. Please post a diagnostic report in an issue whether it works or not.')
   'supported-rtw89' = @('supported by nekodrop (on-demand AirDrop, built-in RTL8922AE backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
   'intel-fw'      = @('not supported: its firmware is not shipped upstream', 'nekodrop runs the Intel cards whose firmware ForbiddenItlwm ships (API 68); this one has none there.')
   'intel-be-exp'  = @('supported by nekodrop (experimental, Concurrent Wi-Fi beside AirDrop or on-demand, not yet run on a real card)', 'Joins Wi-Fi beside AirDrop or runs on demand while Windows keeps Wi-Fi. Please post a diagnostic report in an issue whether it works or not.')
@@ -399,7 +399,7 @@ if ($SelfTest) {
     $rc = Classify-WifiCard $okRtw89
     if ($rc.Kind -ne 'supported-rtw89' -or $rc.Chip -ne 'Realtek RTL8922AE') { $fail += "$okRtw89 classified as $($rc.Kind) / $($rc.Chip)" }
   }
-  # Realtek RTL8822CE (10EC:C822): experimental, on demand.
+  # Realtek RTL8822CE (10EC:C822): experimental, Concurrent or on demand.
   foreach ($okRtl22 in 'PCI\VEN_10EC&DEV_C822&SUBSYS_1E251058&REV_00\4&1', 'PCI\VEN_10EC&DEV_C822', 'pci\ven_10ec&dev_c822&subsys_c82210ec') {
     if ($okRtl22 -notmatch $SupportedCardPattern) { $fail += "$okRtl22 not accepted" }
     $rc = Classify-WifiCard $okRtl22
