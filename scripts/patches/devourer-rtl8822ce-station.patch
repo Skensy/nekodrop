@@ -1,0 +1,252 @@
+diff --git a/src/IRadio.h b/src/IRadio.h
+index 2f451ee..1870e33 100644
+--- a/src/IRadio.h
++++ b/src/IRadio.h
+@@ -326,6 +326,20 @@ public:
+    * here would report an unverified rollback for a port nothing touched. */
+   virtual bool ClearStationIdentity() { return true; }
+ 
++  /* nekodrop (Concurrent mode): a SECOND station identity, on port 1, for a
++   * station that runs beside whatever holds port 0 (an AWDL interface armed
++   * with SetStationIdentity). MACID1 = own, BSSID1 = the AP, port 1's
++   * net_type = Infra, read back; Clear restores the pre-arm port-1 state.
++   * Same argument rules and ordering as SetStationIdentity. The not-ported
++   * default arms nothing (false) and has nothing to undo (true). */
++  virtual bool SetSecondStationIdentity(const devourer::MacAddr &own,
++                                        const devourer::MacAddr &bssid) {
++    (void)own;
++    (void)bssid;
++    return false;
++  }
++  virtual bool ClearSecondStationIdentity() { return true; }
++
+   /* --- Receive side of a block-ack session ---------------------------------
+    *
+    * After SetStationIdentity: has the MAC answer `peer`'s A-MPDUs on `tid`
+diff --git a/src/PcieDma88xx.cpp b/src/PcieDma88xx.cpp
+index 2b96d01..c76c679 100644
+--- a/src/PcieDma88xx.cpp
++++ b/src/PcieDma88xx.cpp
+@@ -353,6 +353,7 @@ int PcieDma88xx::tx_submit_sync(int queue, const uint8_t *buf, size_t len,
+   if (queue < 0 || queue >= Q_MAX)
+     return -1;
+   TxRing &r = _tx[queue];
++  std::lock_guard<std::mutex> lock(r.mu); /* nekodrop: two senders */
+   if (len < TX_PKT_DESC_SZ || len > r.bounce_len) {
+     _logger->error("PcieTransport: tx_submit_sync len {} out of range", len);
+     return -1;
+diff --git a/src/PcieDma88xx.h b/src/PcieDma88xx.h
+index 50b19c5..fe94f28 100644
+--- a/src/PcieDma88xx.h
++++ b/src/PcieDma88xx.h
+@@ -14,6 +14,7 @@
+ 
+ #include "PcieDmaPlane.h"
+ #include "logger.h"
++#include <mutex> /* nekodrop: TxRing::mu */
+ 
+ namespace devourer {
+ 
+@@ -74,6 +75,10 @@ private:
+     uint32_t len = 0; /* slots */
+     uint32_t wp = 0;
+     uint16_t reg_desa = 0, reg_num = 0, reg_idx = 0;
++    /* nekodrop: one sender at a time per ring. The bounce buffer and the
++     * write pointer are the ring's only copy; a second thread (the Wi-Fi
++     * station beside the AWDL relay) would overwrite a frame in flight. */
++    std::mutex mu;
+   };
+   struct RxRing {
+     volatile uint8_t *bd = nullptr; /* 8-byte BDs */
+diff --git a/src/jaguar3/RtlJaguar3Device.cpp b/src/jaguar3/RtlJaguar3Device.cpp
+index 2550d2d..3b3fec6 100644
+--- a/src/jaguar3/RtlJaguar3Device.cpp
++++ b/src/jaguar3/RtlJaguar3Device.cpp
+@@ -509,6 +509,8 @@ RtlJaguar3Device::~RtlJaguar3Device() {
+     std::lock_guard<std::mutex> lk(_reg_mu);
+     if (_station.armed())
+       (void)_station.clear(_device, _logger, "Jaguar3");
++    if (_port1_armed && port1_restore_locked()) /* nekodrop: port 1 too */
++      _port1_armed = false;
+   } catch (...) {
+   }
+ }
+@@ -869,6 +871,8 @@ void RtlJaguar3Device::Stop() {
+     _station_ready = false;
+     if (_station.armed())
+       (void)_station.clear(_device, _logger, "Jaguar3");
++    if (_port1_armed && port1_restore_locked()) /* nekodrop: port 1 too */
++      _port1_armed = false;
+   }
+   try {
+     _hal.rtw_hal_deinit();
+@@ -2943,6 +2947,134 @@ bool RtlJaguar3Device::ClearStationIdentity() {
+   return _station.clear(_device, _logger, "Jaguar3");
+ }
+ 
++/* nekodrop (Concurrent mode): port 1 as a second station. rtw88 gives each
++ * interface a port (mac80211.c rtw_vif_port[]); port 1 is MACID1 0x0700,
++ * BSSID1 0x0708 and net_type REG_CR bits 19:18, which is 0x0102[3:2]. The
++ * ACK engine matches address 1 against every port's MACID, so this makes the
++ * MAC acknowledge the AP's unicast to `own` while port 0 keeps answering for
++ * whatever holds it. The receive filter stays as it is (monitor): the host
++ * filters, as for port 0's station (AckResponder.h). */
++namespace {
++constexpr uint16_t kPort1Macid = 0x0700, kPort1Bssid = 0x0708;
++constexpr uint8_t kPort1NetTypeMask = 0x0cu, kPort1NetTypeShift = 2;
++/* Port 1's BCN_CTRL (REG_BCN_CTRL_CLINT0). HalMAC init leaves it 0x10
++ * (DIS_TSF_UDT): the port's function is off. rtw88 sets EN_BCN_FUNCTION on a
++ * station's port when it adds the interface (rtw_ops_add_interface), as
++ * devourer's init does for port 0 (0x0550). Without it the card did not
++ * acknowledge the AP's frames on port 1 (the AP retried each one). */
++constexpr uint16_t kPort1BcnCtrl = 0x0551;
++constexpr uint8_t kEnBcnFunction = 0x08u;
++} // namespace
++
++bool RtlJaguar3Device::SetSecondStationIdentity(const devourer::MacAddr &own,
++                                                const devourer::MacAddr &bssid) {
++  std::lock_guard<std::mutex> lk(_reg_mu);
++  if (!_station_ready) {
++    _logger->error("Jaguar3: port-1 station refused until bring-up has "
++                   "finished");
++    return false;
++  }
++  const auto zero = [](const devourer::MacAddr &m) {
++    for (uint8_t b : m.bytes)
++      if (b) return false;
++    return true;
++  };
++  if ((own.bytes[0] & 1) || (bssid.bytes[0] & 1) || zero(own) || zero(bssid) ||
++      own.bytes == bssid.bytes) {
++    _logger->error("Jaguar3: port-1 station refused: both addresses must be "
++                   "unicast, non-zero and different");
++    return false;
++  }
++  const uint32_t own_lo = devourer::ack::macid_lo(own.data()),
++                 bssid_lo = devourer::ack::macid_lo(bssid.data());
++  const uint16_t own_hi = devourer::ack::macid_hi(own.data()),
++                 bssid_hi = devourer::ack::macid_hi(bssid.data());
++  try {
++    const uint8_t nt = _device.rtw_read8(0x0102);
++    if (!_port1_armed) {
++      _port1_before.macid_lo = _device.rtw_read<uint32_t>(kPort1Macid);
++      _port1_before.macid_hi = _device.rtw_read16(kPort1Macid + 4);
++      _port1_before.bssid_lo = _device.rtw_read<uint32_t>(kPort1Bssid);
++      _port1_before.bssid_hi = _device.rtw_read16(kPort1Bssid + 4);
++      _port1_before.net_type =
++          static_cast<uint8_t>((nt & kPort1NetTypeMask) >> kPort1NetTypeShift);
++      _port1_before.bcn_ctrl = _device.rtw_read8(kPort1BcnCtrl);
++    }
++    /* Gate closed first, so a half-written identity never answers. */
++    const uint8_t closed = static_cast<uint8_t>(nt & ~kPort1NetTypeMask);
++    _device.rtw_write8(0x0102, closed);
++    _device.rtw_write<uint32_t>(kPort1Macid, own_lo);
++    _device.rtw_write16(kPort1Macid + 4, own_hi);
++    _device.rtw_write<uint32_t>(kPort1Bssid, bssid_lo);
++    _device.rtw_write16(kPort1Bssid + 4, bssid_hi);
++    _device.rtw_write8(kPort1BcnCtrl, static_cast<uint8_t>(
++                                          _port1_before.bcn_ctrl | kEnBcnFunction));
++    _device.rtw_write8(0x0102, static_cast<uint8_t>(
++                                   closed | (devourer::ack::kNetTypeInfra
++                                             << kPort1NetTypeShift)));
++    const bool landed =
++        (_device.rtw_read8(kPort1BcnCtrl) & kEnBcnFunction) != 0 &&
++        ((_device.rtw_read8(0x0102) & kPort1NetTypeMask) >> kPort1NetTypeShift) ==
++            devourer::ack::kNetTypeInfra &&
++        _device.rtw_read<uint32_t>(kPort1Macid) == own_lo &&
++        _device.rtw_read16(kPort1Macid + 4) == own_hi &&
++        _device.rtw_read<uint32_t>(kPort1Bssid) == bssid_lo &&
++        _device.rtw_read16(kPort1Bssid + 4) == bssid_hi;
++    _port1_armed = true;
++    if (!landed) {
++      _logger->error("Jaguar3: port-1 station did not read back; restoring");
++      if (port1_restore_locked()) _port1_armed = false;
++      return false;
++    }
++  } catch (...) {
++    _logger->error("Jaguar3: port-1 station register access failed");
++    return false;
++  }
++  _logger->info("Jaguar3: port-1 station armed for "
++                "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} (CR+2=0x{:02x} "
++                "BCN_CTRL1=0x{:02x})",
++                own.bytes[0], own.bytes[1], own.bytes[2], own.bytes[3],
++                own.bytes[4], own.bytes[5], _device.rtw_read8(0x0102),
++                _device.rtw_read8(kPort1BcnCtrl));
++  return true;
++}
++
++/* Back to the state before the first arm; under _reg_mu. The readback
++ * verdict. */
++bool RtlJaguar3Device::port1_restore_locked() {
++  try {
++    const uint8_t closed =
++        static_cast<uint8_t>(_device.rtw_read8(0x0102) & ~kPort1NetTypeMask);
++    _device.rtw_write8(0x0102, closed);
++    _device.rtw_write<uint32_t>(kPort1Macid, _port1_before.macid_lo);
++    _device.rtw_write16(kPort1Macid + 4, _port1_before.macid_hi);
++    _device.rtw_write<uint32_t>(kPort1Bssid, _port1_before.bssid_lo);
++    _device.rtw_write16(kPort1Bssid + 4, _port1_before.bssid_hi);
++    _device.rtw_write8(0x0102, static_cast<uint8_t>(
++                                   closed | (_port1_before.net_type
++                                             << kPort1NetTypeShift)));
++    _device.rtw_write8(kPort1BcnCtrl, _port1_before.bcn_ctrl);
++    return _device.rtw_read8(kPort1BcnCtrl) == _port1_before.bcn_ctrl &&
++           ((_device.rtw_read8(0x0102) & kPort1NetTypeMask) >>
++            kPort1NetTypeShift) == _port1_before.net_type &&
++           _device.rtw_read<uint32_t>(kPort1Macid) == _port1_before.macid_lo &&
++           _device.rtw_read<uint32_t>(kPort1Bssid) == _port1_before.bssid_lo;
++  } catch (...) {
++    return false;
++  }
++}
++
++bool RtlJaguar3Device::ClearSecondStationIdentity() {
++  std::lock_guard<std::mutex> lk(_reg_mu);
++  if (!_port1_armed) return true;
++  if (!port1_restore_locked()) {
++    _logger->error("Jaguar3: port-1 station clear did not read back");
++    return false;
++  }
++  _port1_armed = false;
++  return true;
++}
++
+ void RtlJaguar3Device::ClearAckResponder() {
+   std::lock_guard<std::mutex> lk(_reg_mu);
+   /* The gate this closes is the station's too: a clear here would leave the
+diff --git a/src/jaguar3/RtlJaguar3Device.h b/src/jaguar3/RtlJaguar3Device.h
+index bd43b04..44cb7cb 100644
+--- a/src/jaguar3/RtlJaguar3Device.h
++++ b/src/jaguar3/RtlJaguar3Device.h
+@@ -104,6 +104,12 @@ public:
+   bool SetStationIdentity(const devourer::MacAddr &own,
+                           const devourer::MacAddr &bssid) override;
+   bool ClearStationIdentity() override;
++  /* nekodrop: port 1 (rtw88 rtw_vif_port[1]: MACID1 0x0700, BSSID1 0x0708,
++   * net_type 0x0102[3:2]) as a second station, beside port 0's. Under
++   * _reg_mu, read back; Stop() and the destructor restore it. */
++  bool SetSecondStationIdentity(const devourer::MacAddr &own,
++                                const devourer::MacAddr &bssid) override;
++  bool ClearSecondStationIdentity() override;
+   /* A-MPDU TX mode (IRadio contract; src/AmpduMode.h). Programs the 8822C
+    * aggregate-fill timer (0x455) under _reg_mu (serialized against the coex
+    * thread) and records the descriptor state the TX path reads. */
+@@ -526,6 +532,17 @@ private:
+    * restore (the only two register writers during an active TX session). */
+   std::mutex _reg_mu;
+   devourer::StationArm _station; /* under _reg_mu */
++  /* nekodrop: the port-1 station arm and the port-1 state before it, under
++   * _reg_mu. */
++  struct Port1 {
++    uint32_t macid_lo = 0, bssid_lo = 0;
++    uint16_t macid_hi = 0, bssid_hi = 0;
++    uint8_t net_type = 0; /* 0x0102[3:2], shifted down */
++    uint8_t bcn_ctrl = 0; /* 0x0551, port 1's BCN_CTRL */
++  };
++  bool _port1_armed = false;
++  Port1 _port1_before;
++  bool port1_restore_locked();
+   /* The station arm's readiness gate, committed late: false from the top of
+    * Init/InitWrite until that bring-up has made its last port-0 write (the
+    * BF beamformee identity into MACID, the configured ACK responder), and

@@ -71,6 +71,11 @@ static class ModeTransitionSelfTest
               "fixed 44 stays after 90 s without hearing AWDL");
         Check(!Supervisor.QuietChannelFallback(44, true, S(301), S(400), S(120), pinChannel: 44),
               "fixed 44 stays after five quiet minutes following an AWDL frame");
+        Check(!Supervisor.QuietChannelFallback(44, true, S(91), S(91), S(91), heardSinceStart: false, stationHoldsChannel: true) &&
+              !Supervisor.QuietChannelFallback(44, true, S(3600), S(3600), S(3600), stationHoldsChannel: true),
+              "RTL8822CE: a connected station on 44 keeps AWDL there however quiet");
+        Check(new Rtl8852Chip().Traits.StationHoldsAwdlChannel && !new Rtw89Chip().Traits.StationHoldsAwdlChannel,
+              "only the devourer radio's station holds AWDL's channel");
 
         var channelConfig = new ServiceConfig { PeerChannel = 44 };
         int moveGeneration = 1;

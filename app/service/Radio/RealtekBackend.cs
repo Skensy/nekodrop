@@ -2,8 +2,10 @@
 namespace NekoDrop.Service;
 
 /// <summary>
-/// Realtek: monitor and inject only (no station, so CardCatalog runs these
-/// cards on demand). Grammar: channel, width, and --country for chips that take it.
+/// Realtek: monitor and inject, so CardCatalog runs these cards on demand. The
+/// RTL8822CE's radio can also run a Wi-Fi station beside AWDL (--sta-config,
+/// docs/RTL8822CE.md), passed only to a profile that claims Concurrent mode.
+/// Grammar: channel, width, --country for chips that take it, --sta-config.
 /// </summary>
 public sealed class RealtekBackend : IVendorBackend
 {
@@ -15,6 +17,8 @@ public sealed class RealtekBackend : IVendorBackend
     {
         var args = new List<string> { s.Channel.ToString(), "--width", s.Width.ToString() };
         args.AddRange(chip.ChipArgs(s));
+        if (s.StaConf is not null && s.Profile.Capabilities.SupportsConcurrentWifi)
+            args.AddRange(["--sta-config", s.StaConf]);
         return args;
     }
 }
@@ -26,7 +30,8 @@ public sealed class Rtl8852Chip : IChipModule
     public RadioVendor Vendor => RadioVendor.Realtek;
     public string ExeName => "nekodrop-radio-rtl.exe";
     // winawdl_radio exits once awdld drops the pipe, after StopRxLoop() and HAXI DMA quiesce.
-    public ChipTraits Traits { get; } = new() { Stop = RadioStop.ExitsOnPipeClose };
+    // Its station (RTL8822CE) time-shares channels on the host: it keeps AWDL on the router's channel.
+    public ChipTraits Traits { get; } = new() { Stop = RadioStop.ExitsOnPipeClose, StationHoldsAwdlChannel = true };
     /// <summary>Only awdld's side of the high-throughput mode reaches this card.</summary>
     public RadioOptions Supported(AdapterProfile profile) => RadioOptions.HighThroughput;
 }

@@ -121,6 +121,10 @@ public sealed record ChipTraits
     /// <summary>The radio receives one spatial stream, so awdld must not announce two: a peer's
     /// two-stream frames are all lost and only its slow retries arrive (MT7902, #354).</summary>
     public bool SingleStream { get; init; }
+    /// <summary>A connected station on AWDL's channel keeps AWDL there when no AWDL frame is heard:
+    /// the radio time-shares on the host, so 149 would leave the router's channel 70-80% of the time
+    /// (RTL8822CE: 90 s on 44, then 149, then back to 44 when the phone names it, every two minutes).</summary>
+    public bool StationHoldsAwdlChannel { get; init; }
 }
 
 /// <summary>

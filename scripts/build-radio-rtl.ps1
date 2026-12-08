@@ -21,6 +21,13 @@ if (-not (Test-Path (Join-Path $devourerSrc 'CMakeLists.txt'))) {
 # nekodrop's change to the radio: it reports the phone's 5 GHz AWDL channel (#32).
 & python -I "$PSScriptRoot\patch-radio-rtl.py" $winawdl
 if ($LASTEXITCODE -ne 0) { throw 'RTL radio patch failed' }
+# The RTL8822CE: devourer's Jaguar3 HAL over the 88xx PCIe rings on Windows.
+& python -I "$PSScriptRoot\patch-radio-rtl8822ce.py" $winawdl
+if ($LASTEXITCODE -ne 0) { throw 'RTL8822CE radio patch failed' }
+# Concurrent mode on the RTL8822CE: a Wi-Fi station beside AWDL (rtlradio\,
+# devourer's port 1), off in the card catalog until it passes on the card.
+& python -I "$PSScriptRoot\patch-radio-rtl-station.py" $winawdl
+if ($LASTEXITCODE -ne 0) { throw 'RTL8822CE station patch failed' }
 
 $vcpkgCandidates = New-Object System.Collections.Generic.List[string]
 foreach ($c in $env:VCPKG_ROOT, $env:VCPKG_INSTALLATION_ROOT, 'C:\vcpkg') {
@@ -60,10 +67,10 @@ $build = Join-Path $repo 'build\rtlradio'
   -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 if ($LASTEXITCODE -ne 0) { throw "cmake configure failed ($LASTEXITCODE)" }
 
-& $tools.CMake --build $build --target winawdl_radio block_ack_test reorder_buffer_test outgoing_session_test dma_address_test
+& $tools.CMake --build $build --target winawdl_radio block_ack_test reorder_buffer_test outgoing_session_test dma_address_test rtl_station_test
 if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }
 
-foreach ($test in 'block_ack_test.exe', 'reorder_buffer_test.exe', 'outgoing_session_test.exe', 'dma_address_test.exe') {
+foreach ($test in 'block_ack_test.exe', 'reorder_buffer_test.exe', 'outgoing_session_test.exe', 'dma_address_test.exe', 'rtl_station_test.exe') {
   & (Join-Path $build $test)
   if ($LASTEXITCODE -ne 0) { throw "$test failed ($LASTEXITCODE)" }
 }

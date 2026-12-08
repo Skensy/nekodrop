@@ -1,0 +1,2 @@
+# Patches for pinned third-party sources: git apply needs them byte for byte.
+scripts/patches/*.patch -text

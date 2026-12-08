@@ -649,13 +649,17 @@ void WifiStation::send_assoc() {
     f.insert(f.end(), head, head + 5);
     f.insert(f.end(), _owe.public_x(), _owe.public_x() + 32);
   }
+  /* A radio that receives narrower than the AP could send (max_width, from
+   * the config or the radio: 20 on the RTL8822CE) says so here, so the AP
+   * keeps its frames to us within it. */
+  const bool wide40 = _ap_width >= 40 && _cfg.max_width >= 40;
   if (_ap_ht) {
     /* HT capabilities: 20/40 (if the AP is wide), SM PS off, short GI 20/40,
      * 1 RX STBC stream; 64 KiB A-MPDU, 8 us spacing; MCS 0-15 (two chains).
      * Keep bit 11 clear (3839-byte max A-MSDU) so frames always fit in the
      * default 4 KiB RX DMA buffers. */
-    const uint16_t htcap = static_cast<uint16_t>(0x0001 | (_ap_width >= 40 ? 0x0002 : 0) | 0x000c | 0x0020 |
-                                                 (_ap_width >= 40 ? 0x0040 : 0) | 0x0100);
+    const uint16_t htcap = static_cast<uint16_t>(0x0001 | (wide40 ? 0x0002 : 0) | 0x000c | 0x0020 |
+                                                 (wide40 ? 0x0040 : 0) | 0x0100);
     const uint8_t ht[28] = {45,
                             26,
                             static_cast<uint8_t>(htcap),
@@ -679,7 +683,7 @@ void WifiStation::send_assoc() {
                             0};
     f.insert(f.end(), ht, ht + sizeof(ht));
   }
-  if (_ap_vht && _cfg.channel > 14) {
+  if (_ap_vht && _cfg.channel > 14 && _cfg.max_width >= 80) { /* a VHT station supports 80 MHz */
     /* VHT capabilities: short GI 80, 1 RX STBC stream, 1 MiB A-MPDU;
      * MCS 0-9 on two streams. Bits 2-3 = 0b00 already advertises 80 MHz in
      * IEEE 802.11ac (0b01 would advertise 160 MHz, which this PHY does not). */
@@ -793,7 +797,7 @@ void WifiStation::handle_mgmt(const RxFrame &in) {
     if (_ap_ht && _ap_width >= 40) width = std::min(_ap_width, _cfg.max_width);
     StaParams p = _dev.sta_params();
     p.ht = _ap_ht;
-    p.vht = _ap_vht && _cfg.channel > 14;
+    p.vht = _ap_vht && _cfg.channel > 14 && _cfg.max_width >= 80; /* as advertised in send_assoc */
     p.mimo = _ap_2ss;
     p.width = width;
     p.beacon_int = _beacon_int;
