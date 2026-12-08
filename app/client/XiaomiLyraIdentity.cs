@@ -95,6 +95,7 @@ internal static class XiaomiLyraAccountManager
                 return null;
             var account = XiaomiLyraAccount.Load(directory);
             account.Validate();
+            SealSecrets(directory);
             return account;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or
@@ -214,7 +215,7 @@ internal static class XiaomiLyraAccountManager
         PreparePrivateDirectory(directory);
         await WritePrivateAsync(
             Path.Combine(directory, "credentials.json"),
-            JsonSerializer.SerializeToUtf8Bytes(credentials),
+            XiaomiLyraSecret.Seal(JsonSerializer.SerializeToUtf8Bytes(credentials)),
             cancellationToken);
 
         using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
@@ -242,7 +243,7 @@ internal static class XiaomiLyraAccountManager
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         await WritePrivateAsync(
             Path.Combine(directory, "device-key.pem"),
-            Encoding.ASCII.GetBytes(key.ExportPkcs8PrivateKeyPem()), cancellationToken);
+            XiaomiLyraSecret.Seal(Encoding.ASCII.GetBytes(key.ExportPkcs8PrivateKeyPem())), cancellationToken);
         var subject = DeviceSubject(credentials.UserId, deviceId, deviceType);
         var request = new CertificateRequest(
             new X500DistinguishedName("CN=" + subject),
@@ -392,6 +393,40 @@ internal static class XiaomiLyraAccountManager
         }
     }
 
+    /// <summary>Seals the secrets of an account stored before they were sealed: they are
+    /// rewritten once, after the account loaded and validated. A failure only leaves them
+    /// as they were, readable as before.</summary>
+    internal static void SealSecrets(string directory)
+    {
+        foreach (var name in XiaomiLyraSecret.Files)
+        {
+            var path = Path.Combine(directory, name);
+            try
+            {
+                var stored = File.ReadAllBytes(path);
+                if (XiaomiLyraSecret.IsSealed(stored)) continue;
+                var temporary = path + ".tmp-" + Guid.NewGuid().ToString("N");
+                try
+                {
+                    using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        file.Write(XiaomiLyraSecret.Seal(stored));
+                    HardenFile(temporary);
+                    File.Move(temporary, path, overwrite: true);
+                    HardenFile(path);
+                }
+                finally
+                {
+                    try { File.Delete(temporary); }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or CryptographicException)
+            {
+                XiaomiLyraLog.Write($"identity: could not seal {name}: {e.GetType().Name}: {e.Message}");
+            }
+        }
+    }
+
     static void PreparePrivateDirectory(string directory)
     {
         Directory.CreateDirectory(directory);
@@ -435,6 +470,30 @@ internal static class XiaomiLyraAccountManager
             XiaomiLyraLog.Write("identity: could not restrict private file ACL: " + e.Message);
         }
     }
+}
+
+/// <summary>
+/// The account's secrets on disk (Xiaomi's service token and security key in
+/// credentials.json, the device's private key in device-key.pem) sealed with DPAPI for
+/// the Windows user: a copy of the folder (a backup, another account's administrator
+/// reading the disk offline) no longer carries a usable login. Files written before
+/// this have no marker and are read as they are.
+/// </summary>
+internal static class XiaomiLyraSecret
+{
+    internal static readonly string[] Files = ["credentials.json", "device-key.pem"];
+    static readonly byte[] Marker = "NKDPAPI1"u8.ToArray();
+    static readonly byte[] Entropy = "nekodrop xiaomi-account"u8.ToArray();
+
+    internal static byte[] Seal(byte[] plain) =>
+        [.. Marker, .. ProtectedData.Protect(plain, Entropy, DataProtectionScope.CurrentUser)];
+
+    internal static bool IsSealed(byte[] stored) => stored.AsSpan().StartsWith(Marker);
+
+    internal static byte[] Open(byte[] stored) =>
+        IsSealed(stored)
+            ? ProtectedData.Unprotect(stored[Marker.Length..], Entropy, DataProtectionScope.CurrentUser)
+            : stored;
 }
 
 internal sealed class XiaomiLyraQrLogin : IDisposable
@@ -576,7 +635,7 @@ internal sealed class XiaomiLyraAccount
     internal static XiaomiLyraAccount Load(string directory)
     {
         var credentials = JsonSerializer.Deserialize<XiaomiLyraCredentials>(
-            File.ReadAllBytes(Path.Combine(directory, "credentials.json")))
+            XiaomiLyraSecret.Open(File.ReadAllBytes(Path.Combine(directory, "credentials.json"))))
             ?? throw new InvalidDataException("Xiaomi credentials are empty");
         var device = JsonSerializer.Deserialize<XiaomiLyraDevice>(
             File.ReadAllBytes(Path.Combine(directory, "device.json")))
@@ -589,7 +648,8 @@ internal sealed class XiaomiLyraAccount
             device.DeviceType is not (4 or 21))
             throw new InvalidDataException("Xiaomi account identity is incomplete");
         var key = ECDsa.Create();
-        key.ImportFromPem(File.ReadAllText(Path.Combine(directory, "device-key.pem")));
+        key.ImportFromPem(Encoding.ASCII.GetString(
+            XiaomiLyraSecret.Open(File.ReadAllBytes(Path.Combine(directory, "device-key.pem")))));
         var cert2 = X509Certificate2.CreateFromPem(
             File.ReadAllText(Path.Combine(directory, "cert2.pem")));
         var cert3 = X509Certificate2.CreateFromPem(

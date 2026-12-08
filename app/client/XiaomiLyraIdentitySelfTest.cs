@@ -25,6 +25,7 @@ internal static class XiaomiLyraIdentitySelfTest
             account.ValidatePeerCertificate(peer.Certificate, 3);
             CheckPairAuthentication(account, peer);
             CheckMiExpress();
+            CheckSealedSecrets(directory.FullName, account);
             Console.WriteLine(
                 "Xiaomi Lyra identity self-test passed (X.509/P-256, same-account peer, HKDF/AES-GCM, MiExpress).");
             return 0;
@@ -86,6 +87,34 @@ internal static class XiaomiLyraIdentitySelfTest
         File.WriteAllText(Path.Combine(directory, "cert2.pem"), cert2.ExportCertificatePem());
         File.WriteAllText(Path.Combine(directory, "cert3.pem"), cert3.ExportCertificatePem());
         return new AccountFixture(XiaomiLyraAccount.Load(directory), cert2);
+    }
+
+    /// <summary>An account stored in the clear is sealed with DPAPI once it loads, and
+    /// loads the same afterwards.</summary>
+    static void CheckSealedSecrets(string directory, XiaomiLyraAccount before)
+    {
+        foreach (var name in XiaomiLyraSecret.Files)
+            if (XiaomiLyraSecret.IsSealed(File.ReadAllBytes(Path.Combine(directory, name))))
+                throw new InvalidOperationException(name + " fixture should start in the clear");
+        XiaomiLyraAccountManager.SealSecrets(directory);
+        foreach (var name in XiaomiLyraSecret.Files)
+        {
+            var stored = File.ReadAllBytes(Path.Combine(directory, name));
+            if (!XiaomiLyraSecret.IsSealed(stored))
+                throw new InvalidOperationException(name + " was not sealed");
+            var text = Encoding.ASCII.GetString(stored);
+            if (text.Contains(before.Credentials.ServiceToken) || text.Contains("PRIVATE KEY"))
+                throw new InvalidOperationException(name + " still holds the secret in the clear");
+        }
+        XiaomiLyraAccountManager.SealSecrets(directory); // already sealed: unchanged
+        var after = XiaomiLyraAccount.Load(directory);
+        after.Validate();
+        if (after.Uid != before.Uid || after.DeviceId != before.DeviceId ||
+            after.Credentials.ServiceToken != before.Credentials.ServiceToken)
+            throw new InvalidOperationException("sealed account does not load the same");
+        var data = "nekodrop"u8.ToArray();
+        if (!before.Key.VerifyData(data, after.Key.SignData(data, HashAlgorithmName.SHA256), HashAlgorithmName.SHA256))
+            throw new InvalidOperationException("sealed device key is not the same key");
     }
 
     static PeerCertificate CreatePeerCertificate(
